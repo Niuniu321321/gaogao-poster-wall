@@ -2038,4 +2038,38 @@ public class Core {
         }
         return r;
     }
+
+    // ---- Detail page (v0.7.0): progress percent + episode ranges ----
+    /** 0..100, or -1 when duration unknown / no progress. */
+    public static int progressPercent(long posMs, long durMs) {
+        if (posMs <= 0 || durMs <= 0) return -1;
+        long pct = posMs * 100 / durMs;
+        if (pct < 1) pct = 1;
+        if (pct > 100) pct = 100;
+        return (int) pct;
+    }
+    /** Episode range capsules: [startInclusive, endExclusive) chunks. */
+    public static java.util.List<int[]> episodeRanges(int count, int per) {
+        java.util.List<int[]> out = new java.util.ArrayList<>();
+        if (count <= 0 || per <= 0) return out;
+        for (int i = 0; i < count; i += per)
+            out.add(new int[]{i, Math.min(count, i + per)});
+        return out;
+    }
+    public static String rangeLabel(int[] r) {
+        return (r[0] + 1) + "-" + r[1];
+    }
+    /** Which range chunk an episode index falls in (clamped). */
+    public static int rangeIndexFor(int epIndex, int count, int per) {
+        if (count <= 0 || per <= 0) return 0;
+        int idx = Math.max(0, Math.min(epIndex, count - 1)) / per;
+        return Math.min(idx, (count - 1) / per);
+    }
+    /** Score is displayable only when present and non-zero; never invent. */
+    public static boolean hasScore(String score) {
+        if (score == null) return false;
+        String t = score.trim();
+        return !t.isEmpty() && !t.equals("0") && !t.equals("0.0")
+                && !t.equals("0.00");
+    }
 }

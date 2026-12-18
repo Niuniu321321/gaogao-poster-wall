@@ -844,6 +844,20 @@ public class TestCore {
         check(Online.resolvePic("a.jpg", "").url.isEmpty(), "pic relative no base dropped");
         check(Online.origin("https://h.example.com:8443/x/y").equals("https://h.example.com:8443/"),
                 "origin with port");
+
+        // detail page helpers (v0.7.0)
+        check(Core.progressPercent(35000, 100000) == 35, "progress pct 35");
+        check(Core.progressPercent(0, 100000) == -1, "progress pct none");
+        check(Core.progressPercent(5000, 0) == -1, "progress pct no dur");
+        check(Core.progressPercent(200000, 100000) == 100, "progress pct clamp");
+        check(Core.episodeRanges(200, 10).size() == 20, "ranges 200/10");
+        check(Core.rangeLabel(Core.episodeRanges(25, 10).get(2)).equals("21-25"),
+                "range label tail");
+        check(Core.episodeRanges(0, 10).isEmpty(), "ranges empty");
+        check(Core.rangeIndexFor(170, 200, 10) == 17, "range index ep171");
+        check(Core.rangeIndexFor(999, 200, 10) == 19, "range index clamp");
+        check(Core.hasScore("8.3") && !Core.hasScore("0.0")
+                && !Core.hasScore("") && !Core.hasScore(null), "hasScore");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

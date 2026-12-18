@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.6.6";
+    static final String APP_VERSION = "0.7.0";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -137,6 +137,7 @@ public class MainActivity extends Activity {
     int onlinePage = 1, onlinePageCount = 1;
     List<Online.Cat> onlineCats = new ArrayList<>();
     Runnable onlineReturn; // back target while playing an online episode
+    long onlineResumePos = 0; String onlineResumeEp = ""; // continue-play handoff
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -5477,8 +5478,6 @@ public class MainActivity extends Activity {
     void fillDetailChips(Core.Item it, LinearLayout box) {
         box.removeAllViews();
         List<String[]> chips = new ArrayList<>(); // label, kind, value
-        if (!it.rating.isEmpty()) chips.add(new String[]{"★ " + it.rating, "", ""});
-        if (!it.runtime.isEmpty()) chips.add(new String[]{it.runtime + " 分钟", "", ""});
         for (String g : Core.splitList(it.genres)) chips.add(new String[]{g, "genre", g});
         for (String a : Core.splitList(it.actors)) chips.add(new String[]{a, "actor", a});
         if (chips.isEmpty()) { box.setVisibility(View.GONE); return; }
@@ -5513,166 +5512,454 @@ public class MainActivity extends Activity {
             used += w;
         }
     }
-    void showDetail(Core.Item it) {
-        stopVideo();
-        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
-        LinearLayout root = col(); sv.addView(root);
-        Button bBack = btn("‹ 返回");
-        homeFocusUrl = it.videoUrl;
-        bBack.setOnClickListener(v -> showHome());
-        LinearLayout backRow = new LinearLayout(this);
-        backRow.addView(bBack);
-        root.addView(backRow);
-        ImageView iv = new ImageView(this);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
-        iv.setElevation(dp(3));
-        // Near full width inside the page padding (capped only on very wide
-        // screens). Height starts at the standard 2:3 placeholder, then
-        // loadPoster resizes to the real poster aspect: complete, uncropped,
-        // no letterbox bars for portrait or landscape artwork.
-        int w = Math.min(dp(560),
-                getResources().getDisplayMetrics().widthPixels - dp(padDp() * 2));
-        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
-                w, Core.detailPosterHeight(w, 0, 0));
-        ivLp.gravity = Gravity.CENTER_HORIZONTAL;
-        ivLp.setMargins(0, dp(8), 0, dp(4));
-        iv.setLayoutParams(ivLp);
-        roundClip(iv, R_CARD);
-        loadPoster(it, iv, 900, false, w); root.addView(iv);
-        TextView t = tv(it.title, T_TITLE, TXT);
+    // ---------- Detail page v0.7.0 (reference layout, own assets) ----------
+    // Hero: poster blown up, blurred + darkened, gradient into page bg,
+    // big centred title + meta line. No poster -> dark gradient only.
+    FrameLayout detailHero(Core.Item posterItem, String title, String meta,
+                           Runnable back) {
+        FrameLayout hero = new FrameLayout(this);
+        hero.setBackground(gradBg3(BANNER1, BANNER2, BANNER3, 0));
+        hero.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 360 : 330)));
+        if (posterItem != null && (posterItem.demo
+                || !posterItem.posterUrl.isEmpty())) {
+            ImageView bg = new ImageView(this);
+            bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            bg.setColorFilter(0xFF8A8A8A, android.graphics.PorterDuff.Mode.MULTIPLY);
+            hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
+            Bitmap cached = posterItem.demo ? demoPoster(posterItem)
+                    : memCache.get(posterItem.posterUrl + "|900");
+            if (cached == null && !posterItem.demo)
+                cached = memCache.get(posterItem.posterUrl + "|360");
+            if (cached != null) setBlurred(bg, cached);
+            else {
+                loadPoster(posterItem, bg, 360, true);
+                String key = posterItem.posterUrl + "|360";
+                for (int d : new int[]{700, 1800, 3500})
+                    bg.postDelayed(() -> {
+                        if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
+                            return;
+                        Bitmap b = memCache.get(posterItem.posterUrl + "|900");
+                        if (b == null) b = memCache.get(key);
+                        if (b != null) { posterViews.remove(bg); setBlurred(bg, b); }
+                    }, d);
+            }
+        }
+        View shade = new View(this);
+        shade.setBackgroundColor(0x4D000000);
+        hero.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        View fade = new View(this);
+        fade.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00000000, BG}));
+        FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(-1, dp(190),
+                Gravity.BOTTOM);
+        hero.addView(fade, fadeLp);
+        Button bBack = btn("‹");
+        bBack.setTextSize(24);
+        bBack.setBackground(stateBg(0x66000000, 0x99000000, R_PILL));
+        bBack.setTextColor(Color.WHITE);
+        bBack.setPadding(0, 0, 0, dp(3));
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(46), dp(46),
+                Gravity.TOP | Gravity.START);
+        backLp.setMargins(dp(14), dp(14), 0, 0);
+        bBack.setLayoutParams(backLp);
+        bBack.setOnClickListener(v -> back.run());
+        hero.addView(bBack);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setGravity(Gravity.CENTER_HORIZONTAL);
+        texts.setPadding(dp(28), 0, dp(28), dp(18));
+        TextView t = tv(title, isTv() ? 40 : 32, Color.WHITE);
         t.getPaint().setFakeBoldText(true);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(8), dp(10), dp(8), dp(6)); root.addView(t);
-        TextView meta = tv(metaText(it), T_BODY, SUB);
-        meta.setGravity(Gravity.CENTER);
-        root.addView(meta);
-        LinearLayout chipsBox = new LinearLayout(this);
-        chipsBox.setOrientation(LinearLayout.VERTICAL);
-        chipsBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        chipsBox.setPadding(0, dp(8), 0, 0);
-        root.addView(chipsBox);
-        fillDetailChips(it, chipsBox);
-        // Play + favourite row. Series: play resumes at the last-watched
-        // episode; duplicates keep this file (lines below switch files).
+        t.setMaxLines(2);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setShadowLayer(dp(6), 0, dp(2), 0xCC000000);
+        texts.addView(t);
+        TextView m = tv(meta == null ? "" : meta, T_BODY, 0xFFC7D3E0);
+        m.setGravity(Gravity.CENTER);
+        m.setMaxLines(1);
+        m.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        m.setPadding(0, dp(8), 0, 0);
+        m.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);
+        if (meta == null || meta.isEmpty()) m.setVisibility(View.GONE);
+        texts.addView(m);
+        hero.addView(texts, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        hero.setTag(new TextView[]{t, m}); // for .nfo backfill updates
+        return hero;
+    }
+    void setBlurred(ImageView iv, Bitmap bmp) {
+        try {
+            int w = Math.max(16, bmp.getWidth() / 28);
+            int h = Math.max(16, bmp.getHeight() / 28);
+            iv.setImageBitmap(Bitmap.createScaledBitmap(bmp, w, h, true));
+        } catch (Exception e) { iv.setImageBitmap(bmp); }
+    }
+    // Play pill with progress fill + 收藏/喜欢/更多 capsule.
+    // pct >= 0: purple fill to pct (continue); pct < 0: full accent fill.
+    View detailActions(String playLabel, int pct, Runnable play,
+                       Core.Item favItem, String likeKey, Runnable more) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(6), 0, dp(4));
+        FrameLayout playBtn = new FrameLayout(this);
+        playBtn.setBackground(strokeBg(0xFF232B36, CARD_LINE, R_PILL));
+        playBtn.setClipToOutline(true);
+        playBtn.setOutlineProvider(new ViewOutlineProvider() {
+            public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(R_PILL));
+            }
+        });
+        playBtn.setFocusable(true); playBtn.setClickable(true);
+        View fill = new View(this);
+        fill.setBackground(pct >= 0
+                ? gradBg(0xFF7B61E8, 0xFF5B4BD6, R_PILL)
+                : gradBg(ACC, ACC_DARK, R_PILL));
+        playBtn.addView(fill, new FrameLayout.LayoutParams(
+                pct >= 0 ? 0 : -1, -1, Gravity.START));
+        if (pct >= 0) playBtn.post(() -> {
+            int w = Math.max(dp(44), playBtn.getWidth() * Math.min(100, pct) / 100);
+            fill.setLayoutParams(new FrameLayout.LayoutParams(w, -1, Gravity.START));
+        });
+        TextView pt = tv(playLabel, 15, Color.WHITE);
+        pt.getPaint().setFakeBoldText(true);
+        pt.setGravity(Gravity.CENTER);
+        pt.setSingleLine(true);
+        pt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pt.setPadding(dp(10), 0, dp(10), 0);
+        playBtn.addView(pt, new FrameLayout.LayoutParams(-1, -1));
+        playBtn.setOnClickListener(v -> play.run());
+        playBtn.setOnFocusChangeListener((v, f) -> playBtn.setBackground(
+                f ? focusBg(0xFF232B36, R_PILL)
+                  : strokeBg(0xFF232B36, CARD_LINE, R_PILL)));
+        row.addView(playBtn, new LinearLayout.LayoutParams(0, dp(52), 1.15f));
+        LinearLayout cap = new LinearLayout(this);
+        cap.setOrientation(LinearLayout.HORIZONTAL);
+        cap.setBackground(strokeBg(0xFF232B36, CARD_LINE, R_PILL));
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        capLp.setMargins(dp(10), 0, 0, 0);
+        TextView fav = tv(isFav(favItem) ? "★" : "☆", 20,
+                isFav(favItem) ? STAR : TXT);
+        fav.setGravity(Gravity.CENTER); fav.setFocusable(true); fav.setClickable(true);
+        fav.setOnClickListener(v -> {
+            toggleFav(favItem);
+            fav.setText(isFav(favItem) ? "★" : "☆");
+            fav.setTextColor(isFav(favItem) ? STAR : TXT);
+        });
+        cap.addView(fav, new LinearLayout.LayoutParams(0, -1, 1));
+        boolean liked = prefs.getBoolean("like_" + likeKey, false);
+        TextView like = tv(liked ? "♥" : "♡", 20, liked ? 0xFFFF5A76 : TXT);
+        like.setGravity(Gravity.CENTER); like.setFocusable(true); like.setClickable(true);
+        like.setOnClickListener(v -> {
+            boolean now = !prefs.getBoolean("like_" + likeKey, false);
+            prefs.edit().putBoolean("like_" + likeKey, now).apply();
+            like.setText(now ? "♥" : "♡");
+            like.setTextColor(now ? 0xFFFF5A76 : TXT);
+            toast(now ? "已喜欢 ♥" : "已取消喜欢");
+        });
+        cap.addView(like, new LinearLayout.LayoutParams(0, -1, 1));
+        TextView dots = tv("···", 20, TXT);
+        dots.setGravity(Gravity.CENTER); dots.setFocusable(true); dots.setClickable(true);
+        dots.setOnClickListener(v -> more.run());
+        cap.addView(dots, new LinearLayout.LayoutParams(0, -1, 1));
+        row.addView(cap, capLp);
+        return row;
+    }
+    // Score badge row; only real scores, nothing invented.
+    View scoreRow(String score, String extra) {
+        boolean has = Core.hasScore(score);
+        if (!has && (extra == null || extra.isEmpty())) return null;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_HORIZONTAL);
+        row.setPadding(0, dp(8), 0, dp(2));
+        if (has) {
+            TextView b = tv("★ " + score.trim(), T_SMALL, Color.WHITE);
+            b.getPaint().setFakeBoldText(true);
+            b.setBackground(roundBg(0xFF0E7C86, 6));
+            b.setPadding(dp(8), dp(3), dp(8), dp(3));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.setMargins(0, 0, dp(8), 0); b.setLayoutParams(lp);
+            row.addView(b);
+        }
+        if (extra != null && !extra.isEmpty()) {
+            TextView e = tv(extra, T_SMALL, SUB);
+            e.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(e);
+        }
+        return row;
+    }
+    // Capsule with white selected state (reference lower half).
+    Button capsule(String s, boolean selected) {
+        Button b = btn(s);
+        b.setTextSize(T_SMALL);
+        b.setPadding(dp(16), dp(4), dp(16), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(40));
+        lp.setMargins(0, dp(3), dp(8), dp(3));
+        b.setLayoutParams(lp);
+        if (selected) {
+            b.setBackground(stateBg(Color.WHITE, 0xFFE8EEF4, R_PILL));
+            b.setTextColor(Color.BLACK);
+            b.getPaint().setFakeBoldText(true);
+        } else {
+            b.setBackground(strokeStateBg(CARD2, PRESS, CARD_LINE, R_PILL));
+            b.setTextColor(SUB);
+        }
+        return b;
+    }
+    View capsuleRow(List<Button> caps) {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (Button b : caps) row.addView(b);
+        hsv.addView(row);
+        return hsv;
+    }
+    // Full-width rounded episode/file row card.
+    View epRowCard(String title, String sub, boolean current, Runnable click) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(current ? strokeBg(0xFF1D2C42, ACC_LINE, R_CARD)
+                : strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        card.setLayoutParams(lp);
+        card.setFocusable(true); card.setClickable(true);
+        TextView glyph = tv("▶", 13, current ? Color.WHITE : SUB);
+        glyph.setGravity(Gravity.CENTER);
+        glyph.setBackground(roundBg(current ? ACC : CARD2, R_PILL));
+        card.addView(glyph, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), 0, dp(8), 0);
+        TextView tt = tv(title, 15, TXT);
+        if (current) tt.getPaint().setFakeBoldText(true);
+        tt.setSingleLine(true);
+        tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(tt);
+        if (sub != null && !sub.isEmpty()) {
+            TextView st = tv(sub, T_CAPTION, SUB);
+            st.setSingleLine(true);
+            st.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            st.setPadding(0, dp(3), 0, 0);
+            col.addView(st);
+        }
+        card.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView right = tv(current ? "当前" : "›", current ? T_CAPTION : 20,
+                current ? ACC : FAINT);
+        card.addView(right);
+        card.setOnClickListener(v -> click.run());
+        return card;
+    }
+    void copyText(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, text));
+        toast("已复制");
+    }
+    void showMoreMenu(String title, String[] labels, Runnable[] actions) {
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(labels, (d, which) -> actions[which].run())
+                .create();
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
+    }
+    // "播放资源" header: title left, source name right (reference lower half).
+    View resourceHeader(String sourceName) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(14), dp(2), dp(4));
+        TextView t = tv("播放资源", T_SECTION, TXT);
+        t.getPaint().setFakeBoldText(true);
+        row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        if (sourceName != null && !sourceName.isEmpty()) {
+            TextView s = tv(sourceName, T_CAPTION, FAINT);
+            s.setSingleLine(true);
+            s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(s);
+        }
+        return row;
+    }
+
+    void showDetail(Core.Item it) { showDetail(it, -1, -1); }
+    void showDetail(Core.Item it, int seasonSel, int rangeSel) {
+        stopVideo();
+        homeFocusUrl = it.videoUrl;
         List<Core.Item> grp = groupOf(it);
         boolean series = isSeriesGroup(grp);
         Core.Item playTarget = series ? seriesPlayTarget(grp) : it;
         long pos = prefs.getLong("pos_" + md5(playTarget.videoUrl), 0);
-        boolean targetWatched = isWatched(playTarget);
-        boolean multiSeason = false;
-        if (series) {
-            java.util.Set<Integer> seasons = new java.util.HashSet<>();
-            for (Core.Item x : distinctEpisodes(grp)) seasons.add(Core.episodeOfAny(x)[0]);
-            multiSeason = seasons.size() > 1;
+        long dur = prefs.getLong("dur_" + md5(playTarget.videoUrl), 0);
+        boolean watched = isWatched(playTarget);
+        List<Core.Item> epsAll = series ? distinctEpisodes(grp) : new ArrayList<>();
+        java.util.TreeSet<Integer> seasonSet = new java.util.TreeSet<>();
+        for (Core.Item x : epsAll) {
+            int[] e = Core.episodeOfAny(x);
+            if (e != null) seasonSet.add(e[0]);
         }
-        LinearLayout actRow = new LinearLayout(this);
-        actRow.setOrientation(LinearLayout.HORIZONTAL);
-        actRow.setPadding(0, dp(12), 0, dp(2));
-        boolean watched = targetWatched;
+        boolean multiSeason = seasonSet.size() > 1;
+        int selSeason = seasonSel;
+        if (!seasonSet.contains(selSeason)) {
+            int[] pe = Core.episodeOfAny(playTarget);
+            selSeason = pe != null && seasonSet.contains(pe[0]) ? pe[0]
+                    : (seasonSet.isEmpty() ? 1 : seasonSet.first());
+        }
+        List<Core.Item> eps = new ArrayList<>();
+        for (Core.Item x : epsAll) {
+            int[] e = Core.episodeOfAny(x);
+            if (!multiSeason || (e != null && e[0] == selSeason)) eps.add(x);
+        }
+        String suffix = series ? "共 " + epsAll.size() + " 集"
+                : (grp.size() > 1 ? grp.size() + " 个线路" : "");
+        String baseMeta = metaText(it);
+        String meta = baseMeta + (suffix.isEmpty() ? ""
+                : (baseMeta.isEmpty() ? "" : " · ") + suffix);
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BG);
+        sv.addView(page);
+        FrameLayout hero = detailHero(it, it.title, meta, () -> showHome());
+        page.addView(hero);
+        TextView[] heroTexts = (TextView[]) hero.getTag();
+        heroTexts[1].setTag(suffix);
+        LinearLayout root = col();
+        page.addView(root);
+        // Play / continue + favourite / like / more
+        boolean iso = Core.isIso(playTarget.fileName);
+        int pct = Core.progressPercent(pos, dur);
+        boolean continuing = pos > 5000 && !it.demo && !watched && !iso;
         String playLabel;
-        if (Core.isIso(playTarget.fileName)) playLabel = "用其他播放器打开";
-        else if (pos > 5000 && !it.demo && !watched)
-            playLabel = "▶ 继续观看" + (series ? " " + epLabel(playTarget, multiSeason) : "")
-                    + " " + fmtTime(pos);
-        else playLabel = series ? "▶ 播放" + epLabel(playTarget, multiSeason) : "▶ 播放";
-        Button bPlay = btnPrimary(playLabel);
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(BTN_H_PRIMARY), 2);
-        playLp.setMargins(0, 0, dp(4), 0);
-        bPlay.setLayoutParams(playLp);
-        actRow.addView(bPlay);
-        Button bFav = btn(isFav(it) ? "★ 已收藏" : "☆ 收藏");
-        LinearLayout.LayoutParams favLp = new LinearLayout.LayoutParams(0, dp(BTN_H_PRIMARY), 1);
-        favLp.setMargins(dp(4), 0, 0, 0);
-        bFav.setLayoutParams(favLp);
-        if (isFav(it)) bFav.setTextColor(btnTextColors(STAR));
-        bFav.setOnClickListener(v -> {
-            toggleFav(it);
-            bFav.setText(isFav(it) ? "★ 已收藏" : "☆ 收藏");
-            bFav.setTextColor(btnTextColors(isFav(it) ? STAR : TXT));
-        });
-        actRow.addView(bFav);
-        root.addView(actRow);
-        if (pos > 5000 && !it.demo && !watched && !Core.isIso(playTarget.fileName)) {
-            Button bRestart = btn("从头播放");
-            bRestart.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
-            bRestart.setOnClickListener(v -> showPlayer(playTarget, 0));
-            root.addView(bRestart);
-        }
+        if (iso) playLabel = "用其他播放器打开";
+        else if (continuing)
+            playLabel = "▶ 继续播放" + (series ? " " + epLabel(playTarget, multiSeason) : "")
+                    + (pct >= 0 ? " " + pct + "%" : " " + fmtTime(pos));
+        else playLabel = "▶ 立即播放"
+                + (series ? " · " + epLabel(playTarget, multiSeason) : "");
+        int fillPct = continuing ? (pct >= 0 ? pct : 8) : -1;
         boolean anyRecord = false;
         for (Core.Item x : grp) if (hasWatchRecord(x)) { anyRecord = true; break; }
-        if (anyRecord && !it.demo) {
-            Button bDelRec = btn(series ? "删除观看记录（整部剧）" : "删除观看记录");
-            bDelRec.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
-            bDelRec.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("删除观看记录？")
-                    .setMessage(series
-                            ? "删除《" + it.title + "》全部集数的播放进度和已看标记，收藏不受影响。"
-                            : "删除《" + it.title + "》的播放进度和已看标记，收藏不受影响。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("删除", (d, which) -> {
-                        deleteWatchRecords(grp);
-                        toast("观看记录已删除");
-                        showDetail(it);
-                    })
-                    .show());
-            root.addView(bDelRec);
-        }
-        bPlay.setOnClickListener(v -> {
+        final boolean hasRec = anyRecord;
+        String fn0 = it.fileName.isEmpty()
+                ? Core.decodePath(it.videoUrl.substring(it.videoUrl.lastIndexOf('/') + 1))
+                : it.fileName;
+        View actions = detailActions(playLabel, fillPct, () -> {
             if (it.demo) toast("演示模式不能播放，填好 WebDAV 后扫真实库");
-            else if (Core.isIso(playTarget.fileName))
-                openExternal(playTarget, pos > 5000 && !watched ? pos : 0);
-            else showPlayer(playTarget, pos > 5000 && !watched ? pos : 0);
-        });
-        if (Core.isIso(it.fileName)) {
-            LinearLayout isoCard = cardBox();
-            TextView isoTv = tv("ISO/IMG 光盘镜像：本应用原生播放器播不了，点上面「用其他播放器打开」选 MX Player / VLC / Kodi 等支持 ISO 的播放器。地址带鉴权头传给所选播放器，不拼账号密码进链接。", T_SMALL, SUB);
-            isoTv.setLineSpacing(dp(4), 1.15f);
-            isoCard.addView(isoTv);
-            root.addView(isoCard);
-        }
-        // Series episode grid / duplicate lines
-        if (series) {
-            LinearLayout epCard = cardBox();
-            TextView epT = sectionTitle("选集 · 共" + distinctEpisodes(grp).size() + "集");
-            epT.setPadding(dp(2), 0, 0, dp(8)); epCard.addView(epT);
-            List<Core.Item> eps = distinctEpisodes(grp);
-            int perRow = 5;
-            for (int i = 0; i < eps.size(); i += perRow) {
-                LinearLayout er = new LinearLayout(this);
-                er.setOrientation(LinearLayout.HORIZONTAL);
-                for (int j = i; j < Math.min(eps.size(), i + perRow); j++) {
-                    Core.Item ep = eps.get(j);
-                    boolean cur = ep.videoUrl.equals(playTarget.videoUrl)
-                            || ep.videoUrl.equals(it.videoUrl);
-                    Button eb = btn(epLabel(ep, multiSeason));
-                    eb.setTextSize(T_SMALL);
-                    if (cur) {
-                        eb.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_BTN));
-                        eb.setTextColor(Color.WHITE);
-                        eb.getPaint().setFakeBoldText(true);
-                    }
-                    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
-                    elp.setMargins(dp(3), dp(3), dp(3), dp(3));
-                    eb.setLayoutParams(elp);
-                    eb.setOnClickListener(v -> {
-                        long epPos = prefs.getLong("pos_" + md5(ep.videoUrl), 0);
-                        long start = epPos > 5000 && !isWatched(ep) ? epPos : 0;
-                        if (Core.isIso(ep.fileName)) openExternal(ep, start);
-                        else showPlayer(ep, start);
-                    });
-                    er.addView(eb);
-                }
-                for (int j = Math.min(eps.size(), i + perRow); j < i + perRow; j++)
-                    er.addView(new View(this), new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
-                epCard.addView(er);
+            else if (iso) openExternal(playTarget, continuing ? pos : 0);
+            else showPlayer(playTarget, continuing ? pos : 0);
+        }, it, md5(it.videoUrl), () -> {
+            List<String> labels = new ArrayList<>();
+            List<Runnable> acts = new ArrayList<>();
+            if (continuing && !iso) {
+                labels.add("从头播放");
+                acts.add(() -> showPlayer(playTarget, 0));
             }
-            root.addView(epCard);
-            if (grp.size() > eps.size()) {
-                // Same-episode extra files / unrecognised members: lines.
-                LinearLayout lineCard = cardBox();
-                TextView lineT = sectionTitle("线路 · " + grp.size() + "个文件");
-                lineT.setPadding(dp(2), 0, 0, dp(8)); lineCard.addView(lineT);
+            labels.add("用其他播放器打开");
+            acts.add(() -> openExternal(playTarget, continuing ? pos : 0));
+            labels.add("复制文件名");
+            acts.add(() -> copyText("filename", fn0));
+            labels.add("复制片名");
+            acts.add(() -> copyText("title", it.title));
+            if (hasRec && !it.demo) {
+                labels.add(series ? "删除观看记录（整部剧）" : "删除观看记录");
+                acts.add(() -> new AlertDialog.Builder(this)
+                        .setTitle("删除观看记录？")
+                        .setMessage(series
+                                ? "删除《" + it.title + "》全部集数的播放进度和已看标记，收藏不受影响。"
+                                : "删除《" + it.title + "》的播放进度和已看标记，收藏不受影响。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("删除", (d, which) -> {
+                            deleteWatchRecords(grp);
+                            toast("观看记录已删除");
+                            showDetail(it);
+                        }).show());
+            }
+            showMoreMenu(it.title, labels.toArray(new String[0]),
+                    acts.toArray(new Runnable[0]));
+        });
+        root.addView(actions);
+        if (iso) {
+            TextView isoTv = tv("ISO/IMG 光盘镜像：本应用原生播放器播不了，点「用其他播放器打开」选 MX Player / VLC / Kodi 等。地址带鉴权头传给所选播放器，不拼账号密码进链接。",
+                    T_SMALL, SUB);
+            isoTv.setLineSpacing(dp(4), 1.15f);
+            isoTv.setPadding(dp(4), dp(8), dp(4), 0);
+            root.addView(isoTv);
+        }
+        // Synopsis (2-line fold) + score + genre/actor chips
+        PlotFold plotFold = addPlotFold(root, it.plot.isEmpty()
+                ? (it.demo ? "暂无简介" : "正在读取简介…") : it.plot, 10);
+        TextView plotTv = plotFold.tv;
+        plotTv.setTag(it.videoUrl);
+        TextView diagTv = tv("", T_CAPTION, SUB);
+        diagTv.setLineSpacing(dp(3), 1.1f);
+        diagTv.setPadding(dp(4), dp(4), dp(4), 0);
+        diagTv.setVisibility(View.GONE);
+        root.addView(diagTv);
+        View score = scoreRow(it.rating,
+                it.runtime.isEmpty() ? "" : it.runtime + " 分钟");
+        if (score != null) root.addView(score);
+        LinearLayout chipsBox = new LinearLayout(this);
+        chipsBox.setOrientation(LinearLayout.VERTICAL);
+        chipsBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        chipsBox.setPadding(0, dp(6), 0, 0);
+        root.addView(chipsBox);
+        fillDetailChips(it, chipsBox);
+        // 播放资源: season capsules, range capsules (1-10), episode rows
+        root.addView(resourceHeader(it.srcName));
+        if (series) {
+            if (multiSeason) {
+                List<Button> caps = new ArrayList<>();
+                for (int sn : seasonSet) {
+                    Button cap = capsule("第 " + sn + " 季", sn == selSeason);
+                    final int s2 = sn, curSeason = selSeason;
+                    cap.setOnClickListener(v -> {
+                        if (s2 != curSeason) showDetail(it, s2, -1);
+                    });
+                    caps.add(cap);
+                }
+                root.addView(capsuleRow(caps));
+            }
+            int curIdx = 0;
+            for (int i = 0; i < eps.size(); i++)
+                if (eps.get(i).videoUrl.equals(playTarget.videoUrl)) curIdx = i;
+            List<int[]> ranges = Core.episodeRanges(eps.size(), 10);
+            int selRange = rangeSel >= 0 && rangeSel < ranges.size() ? rangeSel
+                    : Core.rangeIndexFor(curIdx, eps.size(), 10);
+            if (ranges.size() > 1) {
+                List<Button> caps = new ArrayList<>();
+                for (int i = 0; i < ranges.size(); i++) {
+                    Button cap = capsule(Core.rangeLabel(ranges.get(i)), i == selRange);
+                    final int ri = i, curRange = selRange, curSeason2 = selSeason;
+                    cap.setOnClickListener(v -> {
+                        if (ri != curRange) showDetail(it, curSeason2, ri);
+                    });
+                    caps.add(cap);
+                }
+                root.addView(capsuleRow(caps));
+            }
+            int[] r = ranges.isEmpty() ? new int[]{0, 0} : ranges.get(selRange);
+            for (int i = r[0]; i < r[1]; i++) {
+                Core.Item ep = eps.get(i);
+                boolean cur = ep.videoUrl.equals(playTarget.videoUrl);
+                long epPos = prefs.getLong("pos_" + md5(ep.videoUrl), 0);
+                long epDur = prefs.getLong("dur_" + md5(ep.videoUrl), 0);
+                int epPct = Core.progressPercent(epPos, epDur);
+                String sub = isWatched(ep) ? "已看"
+                        : (epPos > 5000 ? "看到 " + fmtTime(epPos)
+                                + (epPct >= 0 ? " · " + epPct + "%" : "") : ep.fileName);
+                root.addView(epRowCard(epLabel(ep, multiSeason), sub, cur, () -> {
+                    long start = epPos > 5000 && !isWatched(ep) ? epPos : 0;
+                    if (Core.isIso(ep.fileName)) openExternal(ep, start);
+                    else showPlayer(ep, start);
+                }));
+            }
+            if (grp.size() > epsAll.size()) {
+                root.addView(sectionTitle("线路文件 · " + grp.size() + " 个"));
                 List<Core.Item> lines = new ArrayList<>(grp);
                 Collections.sort(lines, (a, b) -> {
                     int[] ea = Core.episodeOfAny(a), eb = Core.episodeOfAny(b);
@@ -5684,66 +5971,57 @@ public class MainActivity extends Activity {
                 });
                 for (Core.Item x : lines) {
                     String ext = Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT);
-                    Button lb = btn(epLabel(x, multiSeason) + " · "
-                            + (x.srcName.isEmpty() ? "片源" : x.srcName)
-                            + " · " + ext + (x.size > 0 ? " · " + fmtSize(x.size) : "")
-                            + " · " + x.fileName);
-                    lb.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-                    lb.setTextSize(T_SMALL);
-                    lb.setSingleLine(true);
-                    lb.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(BTN_H));
-                    llp.setMargins(0, dp(3), 0, dp(3));
-                    lb.setLayoutParams(llp);
-                    lb.setOnClickListener(v -> {
-                        long lp = prefs.getLong("pos_" + md5(x.videoUrl), 0);
-                        long start = lp > 5000 && !isWatched(x) ? lp : 0;
-                        if (Core.isIso(x.fileName)) openExternal(x, start);
-                        else showPlayer(x, start);
-                    });
-                    lineCard.addView(lb);
+                    root.addView(epRowCard(x.fileName,
+                            epLabel(x, multiSeason) + " · "
+                                    + (x.srcName.isEmpty() ? "片源" : x.srcName)
+                                    + " · " + ext
+                                    + (x.size > 0 ? " · " + fmtSize(x.size) : ""),
+                            x.videoUrl.equals(it.videoUrl), () -> {
+                                long lp = prefs.getLong("pos_" + md5(x.videoUrl), 0);
+                                long start = lp > 5000 && !isWatched(x) ? lp : 0;
+                                if (Core.isIso(x.fileName)) openExternal(x, start);
+                                else showPlayer(x, start);
+                            }));
                 }
-                root.addView(lineCard);
             }
         } else if (grp.size() > 1) {
-            LinearLayout lineCard = cardBox();
-            TextView lineT = sectionTitle("线路 · " + grp.size() + "个文件");
-            lineT.setPadding(dp(2), 0, 0, dp(8)); lineCard.addView(lineT);
             List<Core.Item> lines = new ArrayList<>(grp);
             Collections.sort(lines, (a, b) -> {
                 if (betterFile(a, b)) return -1;
                 if (betterFile(b, a)) return 1;
                 return a.fileName.compareToIgnoreCase(b.fileName);
             });
+            List<Button> caps = new ArrayList<>();
             for (Core.Item x : lines) {
                 boolean cur = x.videoUrl.equals(it.videoUrl);
-                String ext = Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT);
-                Button lb = btn((cur ? "▶ " : "") + (x.srcName.isEmpty() ? "片源" : x.srcName)
-                        + " · " + ext + (x.size > 0 ? " · " + fmtSize(x.size) : "")
-                        + " · " + x.fileName);
-                lb.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-                lb.setTextSize(T_SMALL);
-                lb.setSingleLine(true);
-                lb.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                if (cur) {
-                    lb.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_BTN));
-                    lb.setTextColor(Color.WHITE);
-                }
-                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(BTN_H));
-                llp.setMargins(0, dp(3), 0, dp(3));
-                lb.setLayoutParams(llp);
-                lb.setOnClickListener(v -> { if (!cur) showDetail(x); });
-                lineCard.addView(lb);
+                Button cap = capsule((x.srcName.isEmpty() ? "片源" : x.srcName)
+                        + " · " + Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT),
+                        cur);
+                cap.setOnClickListener(v -> { if (!cur) showDetail(x); });
+                caps.add(cap);
             }
-            root.addView(lineCard);
+            root.addView(capsuleRow(caps));
+            for (Core.Item x : lines) {
+                boolean cur = x.videoUrl.equals(it.videoUrl);
+                root.addView(epRowCard(x.fileName,
+                        (x.srcName.isEmpty() ? "片源" : x.srcName)
+                                + (x.size > 0 ? " · " + fmtSize(x.size) : ""),
+                        cur, () -> { if (!cur) showDetail(x); }));
+            }
+        } else {
+            root.addView(epRowCard(fn0,
+                    Core.ext(fn0).toUpperCase(java.util.Locale.ROOT)
+                            + (it.size > 0 ? " · " + fmtSize(it.size) : ""),
+                    false, () -> {
+                        if (it.demo) toast("演示模式不能播放，填好 WebDAV 后扫真实库");
+                        else if (iso) openExternal(playTarget, continuing ? pos : 0);
+                        else showPlayer(playTarget, continuing ? pos : 0);
+                    }));
         }
         // File name card
         LinearLayout fnCard = cardBox();
         TextView fnT = sectionTitle("文件名字"); fnT.setPadding(dp(2), 0, 0, dp(8)); fnCard.addView(fnT);
-        String fn = it.fileName;
-        if (fn.isEmpty() && !it.videoUrl.isEmpty())
-            fn = Core.decodePath(it.videoUrl.substring(it.videoUrl.lastIndexOf('/') + 1));
-        TextView fnTv = tv(fn, T_BODY, TXT);
+        TextView fnTv = tv(fn0, T_BODY, TXT);
         fnTv.setLineSpacing(dp(3), 1.1f);
         fnTv.setTextIsSelectable(true);
         fnCard.addView(fnTv);
@@ -5764,19 +6042,6 @@ public class MainActivity extends Activity {
             fnCard.addView(folderTv);
         }
         root.addView(fnCard);
-        // Plot card
-        LinearLayout plotCard = cardBox();
-        TextView plotT = sectionTitle("简介"); plotT.setPadding(dp(2), 0, 0, dp(8)); plotCard.addView(plotT);
-        PlotFold plotFold = addPlotFold(plotCard, it.plot.isEmpty()
-                ? (it.demo ? "暂无简介" : "正在读取简介…") : it.plot, 0);
-        TextView plotTv = plotFold.tv;
-        plotTv.setTag(it.videoUrl);
-        TextView diagTv = tv("", T_CAPTION, SUB);
-        diagTv.setLineSpacing(dp(3), 1.1f);
-        diagTv.setPadding(0, dp(8), 0, 0);
-        diagTv.setVisibility(View.GONE);
-        plotCard.addView(diagTv);
-        root.addView(plotCard);
         // 同演员 / 同类推荐 (only when there is something to show)
         java.util.Set<String> disabled = disabledSrcIds();
         if (!it.actors.isEmpty()) {
@@ -5802,9 +6067,12 @@ public class MainActivity extends Activity {
         if (rowC != null) root.addView(rowC);
         // Old library entries may lack plot/actors: backfill from .nfo once.
         if (!it.demo && (it.plot.isEmpty() || !it.nfoChecked))
-            fetchPlot(it, plotFold, diagTv, t, meta, chipsBox);
+            fetchPlot(it, plotFold, diagTv, heroTexts[0], heroTexts[1], chipsBox);
         setContentView(sv);
-        if (isTv()) bPlay.post(() -> bPlay.requestFocus());
+        if (isTv()) {
+            View playBtn = ((ViewGroup) actions).getChildAt(0);
+            playBtn.post(() -> playBtn.requestFocus());
+        }
     }
     // Plot missing from the index: PROPFIND the video's folder, GET every
     // .nfo in it (then recorded/<video>.nfo/movie.nfo fallbacks), cache hit.
@@ -5927,7 +6195,13 @@ public class MainActivity extends Activity {
                     diagTv.setText(diagText);
                     diagTv.setVisibility(it.plot.isEmpty() ? View.VISIBLE : View.GONE);
                     titleTv.setText(it.title);
-                    metaTv.setText(metaText(it));
+                    String suf = metaTv.getTag() instanceof String
+                            ? (String) metaTv.getTag() : "";
+                    String bm = metaText(it);
+                    metaTv.setText(bm + (suf.isEmpty() ? ""
+                            : (bm.isEmpty() ? "" : " · ") + suf));
+                    metaTv.setVisibility(metaTv.getText().length() == 0
+                            ? View.GONE : View.VISIBLE);
                     if (chipsBox != null) fillDetailChips(it, chipsBox);
                 }
             });
@@ -8269,13 +8543,13 @@ public class MainActivity extends Activity {
         void setText(String s) {
             tv.setText(s);
             boolean longText = s != null && (s.length() > 120
-                    || s.split("\n", -1).length > 3);
+                    || s.split("\n", -1).length > 2);
             btn.setVisibility(longText ? View.VISIBLE : View.GONE);
             if (!longText) expanded = false;
             apply();
         }
         void apply() {
-            tv.setMaxLines(expanded ? Integer.MAX_VALUE : 3);
+            tv.setMaxLines(expanded ? Integer.MAX_VALUE : 2);
             tv.setEllipsize(expanded ? null
                     : android.text.TextUtils.TruncateAt.END);
             btn.setText(expanded ? "收起简介" : "展开全文");
@@ -8381,136 +8655,175 @@ public class MainActivity extends Activity {
      *  prominent play button, folded synopsis, line capsules switching the
      *  episode grid below. */
     void showOnlineDetail(Online.Site s, Online.Vod vod, int lineIdx) {
+        showOnlineDetail(s, vod, lineIdx, -1);
+    }
+    /** Online detail v0.7.0: same hero/actions/resource layout as local. */
+    void showOnlineDetail(Online.Site s, Online.Vod vod, int lineIdx, int rangeSel) {
         onlineState = 2;
         stopVideo();
         List<Online.Line> lines = Online.parsePlayLines(vod.playFrom, vod.playUrl);
         final int sel = lines.isEmpty() ? 0
                 : Math.max(0, Math.min(lineIdx, lines.size() - 1));
-        LinearLayout root = col();
-        Button back = btn("‹ 返回列表");
-        back.setOnClickListener(v -> showOnlineSite(null));
-        LinearLayout backRow = new LinearLayout(this);
-        backRow.addView(back);
-        root.addView(backRow);
-        // Header: poster left, title/meta right.
         Core.Item it = new Core.Item();
         it.title = vod.name; applyOnlinePic(it, s, vod); it.year = vod.year;
         it.category = vod.typeName; it.srcId = "online:" + s.key; it.srcName = s.name;
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setPadding(0, dp(6), 0, dp(2));
-        ImageView iv = new ImageView(this);
-        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        iv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
-        int pw = dp(isTv() ? 150 : 118);
-        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(pw, pw * 3 / 2);
-        iv.setLayoutParams(ivLp);
-        roundClip(iv, R_CARD);
-        loadPoster(it, iv); // 360 = same cache entry as the list card
-        head.addView(iv);
-        LinearLayout metaCol = new LinearLayout(this);
-        metaCol.setOrientation(LinearLayout.VERTICAL);
-        metaCol.setPadding(dp(14), dp(2), 0, 0);
-        TextView t = tv(vod.name, T_TITLE, TXT);
-        t.getPaint().setFakeBoldText(true);
-        t.setMaxLines(2);
-        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        metaCol.addView(t);
+        it.videoUrl = "online://" + s.key + "/" + vod.id; // fav/like key only
+        // Last-played episode for this vod (line, episode, direct url).
+        String lastKey = "online_last_" + md5(s.key + "|" + vod.id);
+        String[] last = prefs.getString(lastKey, "").split("\u0001", -1);
+        Online.Line lastLine = null; Online.Episode lastEp = null;
+        if (last.length >= 2) {
+            for (Online.Line l : lines) if (l.name.equals(last[0]))
+                for (Online.Episode e : l.episodes)
+                    if (e.name.equals(last[1])) { lastLine = l; lastEp = e; }
+        }
+        long lastPos = 0, lastDur = 0;
+        if (lastEp != null && last.length >= 3 && !last[2].isEmpty()) {
+            lastPos = prefs.getLong("pos_" + md5(last[2]), 0);
+            lastDur = prefs.getLong("dur_" + md5(last[2]), 0);
+        }
+        boolean continuing = lastEp != null && lastPos > 5000;
+        int pct = Core.progressPercent(lastPos, lastDur);
+        Online.Line cur = lines.isEmpty() ? null : lines.get(sel);
+        int epCount = cur == null ? 0 : cur.episodes.size();
         StringBuilder meta = new StringBuilder();
-        if (!vod.score.isEmpty() && !"0".equals(vod.score)
-                && !"0.0".equals(vod.score))
-            meta.append("★ ").append(vod.score);
-        if (!vod.year.isEmpty())
-            meta.append(meta.length() > 0 ? " · " : "").append(vod.year);
+        if (!vod.year.isEmpty()) meta.append(vod.year);
         if (!vod.typeName.isEmpty())
             meta.append(meta.length() > 0 ? " · " : "").append(vod.typeName);
         if (!vod.remarks.isEmpty())
             meta.append(meta.length() > 0 ? " · " : "").append(vod.remarks);
-        if (meta.length() > 0) {
-            TextView metaTv = tv(meta.toString(), T_BODY, STAR);
-            metaTv.setPadding(0, dp(6), 0, 0);
-            metaCol.addView(metaTv);
-        }
+        if (epCount > 1)
+            meta.append(meta.length() > 0 ? " · " : "").append("共 ").append(epCount).append(" 集");
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BG);
+        page.addView(detailHero(it, vod.name, meta.toString(),
+                () -> showOnlineSite(null)));
+        LinearLayout root = col();
+        page.addView(root);
+        Online.Episode first = cur == null || cur.episodes.isEmpty()
+                ? null : cur.episodes.get(0);
+        String playLabel = continuing
+                ? "▶ 继续播放 " + lastEp.name + (pct >= 0 ? " " + pct + "%"
+                        : " " + fmtTime(lastPos))
+                : "▶ 立即播放" + (first != null && epCount > 1
+                        ? " · " + first.name : "");
+        int fillPct = continuing ? (pct >= 0 ? pct : 8) : -1;
+        final Online.Line fLastLine = lastLine;
+        final Online.Episode fLastEp = lastEp;
+        final long fLastPos = lastPos;
+        View actions = detailActions(playLabel, fillPct, () -> {
+            if (continuing) {
+                onlineResumePos = fLastPos;
+                onlineResumeEp = fLastEp.name;
+                playOnline(s, vod, fLastLine, fLastEp);
+            } else if (first != null) playOnline(s, vod, cur, first);
+            else toast("这个源没给出播放地址");
+        }, it, md5(it.videoUrl), () -> {
+            List<String> labels = new ArrayList<>();
+            List<Runnable> acts = new ArrayList<>();
+            labels.add("用其他播放器打开");
+            acts.add(() -> {
+                Online.Episode ep = continuing ? fLastEp : first;
+                if (ep != null && Online.isDirectPlayable(ep.url)) {
+                    Core.Item ext = new Core.Item();
+                    ext.title = vod.name; ext.videoUrl = ep.url;
+                    ext.fileName = ep.name;
+                    openExternal(ext, continuing ? fLastPos : 0);
+                } else toast("这条不是直链，需先在应用内解析播放");
+            });
+            labels.add("复制片名");
+            acts.add(() -> copyText("title", vod.name));
+            if (fLastEp != null) {
+                labels.add("删除观看记录");
+                acts.add(() -> {
+                    SharedPreferences.Editor ed = prefs.edit().remove(lastKey);
+                    if (last.length >= 3 && !last[2].isEmpty()) {
+                        String h = md5(last[2]);
+                        ed.remove("pos_" + h).remove("dur_" + h)
+                                .remove("time_" + h).remove("watched_" + h);
+                    }
+                    ed.apply();
+                    toast("观看记录已删除");
+                    showOnlineDetail(s, vod, sel);
+                });
+            }
+            labels.add("重新加载详情");
+            acts.add(() -> { vod.playUrl = ""; fetchOnlineDetail(s, vod); });
+            showMoreMenu(vod.name, labels.toArray(new String[0]),
+                    acts.toArray(new Runnable[0]));
+        });
+        root.addView(actions);
+        if (!vod.content.isEmpty()) addPlotFold(root, vod.content, 10);
+        View score = scoreRow(vod.score, "");
+        if (score != null) root.addView(score);
         if (!vod.actor.isEmpty()) {
             TextView a = tv("演员：" + vod.actor, T_SMALL, SUB);
             a.setMaxLines(2);
             a.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            a.setPadding(0, dp(8), 0, 0);
-            metaCol.addView(a);
+            a.setPadding(dp(4), dp(8), dp(4), 0);
+            root.addView(a);
         }
         if (!vod.director.isEmpty()) {
             TextView d = tv("导演：" + vod.director, T_SMALL, SUB);
             d.setMaxLines(1);
             d.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            d.setPadding(0, dp(4), 0, 0);
-            metaCol.addView(d);
+            d.setPadding(dp(4), dp(4), dp(4), 0);
+            root.addView(d);
         }
-        TextView srcTv = tv("来源：" + s.name, T_CAPTION, FAINT);
-        srcTv.setPadding(0, dp(8), 0, 0);
-        metaCol.addView(srcTv);
-        head.addView(metaCol, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(head);
-        // Prominent play button: first episode of the selected line.
-        Button play = null;
-        if (!lines.isEmpty() && !lines.get(sel).episodes.isEmpty()) {
-            Online.Line cur = lines.get(sel);
-            Online.Episode first = cur.episodes.get(0);
-            play = btnPrimary("▶ 立即播放"
-                    + (cur.episodes.size() > 1 ? " · " + first.name : ""));
-            LinearLayout.LayoutParams playLp =
-                    new LinearLayout.LayoutParams(-1, dp(52));
-            playLp.setMargins(dp(3), dp(12), dp(3), dp(4));
-            play.setLayoutParams(playLp);
-            play.setOnClickListener(v -> playOnline(s, vod, cur, first));
-            root.addView(play);
-        }
-        if (!vod.content.isEmpty()) addPlotFold(root, vod.content, 10);
+        root.addView(resourceHeader(s.name));
         if (lines.isEmpty()) {
             TextView none = tv("这个源没给出播放地址", T_BODY, SUB);
             none.setGravity(Gravity.CENTER);
             none.setPadding(0, dp(24), 0, dp(24));
             root.addView(none);
         } else {
-            root.addView(sectionTitle("选集"));
-            // Line capsules, horizontally scrollable.
-            HorizontalScrollView hsv = new HorizontalScrollView(this);
-            hsv.setHorizontalScrollBarEnabled(false);
-            LinearLayout capRow = new LinearLayout(this);
-            capRow.setOrientation(LinearLayout.HORIZONTAL);
+            List<Button> caps = new ArrayList<>();
             for (int i = 0; i < lines.size(); i++) {
-                Online.Line line = lines.get(i);
-                Button cap = i == sel ? btnPrimary(line.name) : btn(line.name);
+                Button cap = capsule(lines.get(i).name, i == sel);
                 final int idx = i;
                 cap.setOnClickListener(v -> {
                     if (idx != sel) showOnlineDetail(s, vod, idx);
                 });
-                capRow.addView(cap);
+                caps.add(cap);
             }
-            hsv.addView(capRow);
-            root.addView(hsv);
-            Online.Line cur = lines.get(sel);
-            TextView cnt = tv(cur.name + " · 共 " + cur.episodes.size() + " 集",
-                    T_CAPTION, FAINT);
-            cnt.setPadding(dp(4), dp(6), 0, dp(4));
-            root.addView(cnt);
-            int cols = isTv() ? 8 : 4;
-            for (int i = 0; i < cur.episodes.size(); i += cols) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                for (int j = i; j < Math.min(i + cols, cur.episodes.size()); j++) {
-                    Online.Episode ep = cur.episodes.get(j);
-                    Button b = btn(ep.name);
-                    b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
-                    b.setOnClickListener(v -> playOnline(s, vod, cur, ep));
-                    row.addView(b);
+            root.addView(capsuleRow(caps));
+            int curIdx = 0;
+            if (lastEp != null && cur == lastLine)
+                for (int i = 0; i < cur.episodes.size(); i++)
+                    if (cur.episodes.get(i).name.equals(lastEp.name)) curIdx = i;
+            List<int[]> ranges = Core.episodeRanges(cur.episodes.size(), 10);
+            int selRange = rangeSel >= 0 && rangeSel < ranges.size() ? rangeSel
+                    : Core.rangeIndexFor(curIdx, cur.episodes.size(), 10);
+            if (ranges.size() > 1) {
+                List<Button> rcaps = new ArrayList<>();
+                for (int i = 0; i < ranges.size(); i++) {
+                    Button cap = capsule(Core.rangeLabel(ranges.get(i)), i == selRange);
+                    final int ri = i;
+                    cap.setOnClickListener(v -> {
+                        if (ri != selRange) showOnlineDetail(s, vod, sel, ri);
+                    });
+                    rcaps.add(cap);
                 }
-                for (int j = cur.episodes.size() - i; j < cols; j++)
-                    row.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1));
-                root.addView(row);
+                root.addView(capsuleRow(rcaps));
+            }
+            int[] r = ranges.isEmpty() ? new int[]{0, 0} : ranges.get(selRange);
+            for (int i = r[0]; i < r[1]; i++) {
+                Online.Episode ep = cur.episodes.get(i);
+                boolean isCur = lastEp != null && cur == lastLine
+                        && ep.name.equals(lastEp.name);
+                String sub = cur.name + (isCur && lastPos > 5000
+                        ? " · 看到 " + fmtTime(lastPos)
+                                + (pct >= 0 ? " · " + pct + "%" : "") : "");
+                root.addView(epRowCard(ep.name, sub, isCur,
+                        () -> playOnline(s, vod, cur, ep)));
             }
         }
-        setContentView(withNav(onlineScroll(root), 4));
-        if (isTv() && play != null) { Button fp = play; fp.post(fp::requestFocus); }
+        setContentView(withNav(onlineScroll(page), 4));
+        if (isTv()) {
+            View playBtn = ((ViewGroup) actions).getChildAt(0);
+            playBtn.post(() -> playBtn.requestFocus());
+        }
     }
 
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
@@ -8687,7 +9000,12 @@ public class MainActivity extends Activity {
         it.srcId = "online:" + s.key;
         it.srcName = s.name;
         onlineReturn = () -> showOnlineDetail(s, vod);
+        prefs.edit().putString("online_last_" + md5(s.key + "|" + vod.id),
+                line.name + "\u0001" + ep.name + "\u0001" + ep.url).apply();
         long pos = prefs.getLong("pos_" + md5(ep.url), 0);
+        if (ep.name.equals(onlineResumeEp) && onlineResumePos > pos)
+            pos = onlineResumePos;
+        onlineResumePos = 0; onlineResumeEp = "";
         showPlayer(it, pos > 5000 ? pos : 0);
     }
 
