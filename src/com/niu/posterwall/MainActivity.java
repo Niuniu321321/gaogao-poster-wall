@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.6";
+    static final String APP_VERSION = "0.7.7";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -242,7 +242,7 @@ public class MainActivity extends Activity {
     List<Core.Cue> cues = new ArrayList<>();
     boolean subtitleOn = true; String subtitleState = "";
     long sleepAtMs = 0; boolean sleepAtEnd = false; long lastRxBytes = -1, lastRxAt = 0, lastStatusAt = 0;
-    View discCol, discWrap, panelView; LinearLayout panelBox;
+    View discCol, discWrap, discIv, discHole, discGloss, panelView; LinearLayout panelBox;
     ObjectAnimator discAnim; boolean discPortrait = false, volSeeking = false;
     boolean playbackStarted = false; // disc only during initial waiting
     AudioManager audioMgr; int prevVol = -1;
@@ -6431,11 +6431,13 @@ public class MainActivity extends Activity {
     // ---- Loading overlay: spinner + waited seconds + buffer % + timeout retry ----
     void startLoading() {
         loadStartedAt = System.currentTimeMillis(); bufferPct = -1; bufferingNow = false;
-        if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+        if (loadingBox != null) loadingBox.setVisibility(View.GONE);
+        if (loadTv != null) loadTv.setVisibility(View.GONE);
         if (loadSpin != null) loadSpin.setVisibility(View.VISIBLE);
         if (retryBtn != null) retryBtn.setVisibility(View.GONE);
         if (externalBtn != null) externalBtn.setVisibility(View.GONE);
         updateLoadingText();
+        syncDisc();
         ui.removeCallbacksAndMessages("loading");
         ui.postDelayed(loadTick, "loading", 500);
     }
@@ -6447,7 +6449,7 @@ public class MainActivity extends Activity {
     final Runnable loadTick = new Runnable() {
         public void run() {
             ui.removeCallbacksAndMessages("loading"); // singleton, no stacking
-            if (!inPlayer || loadingBox == null || loadingBox.getVisibility() != View.VISIBLE) return;
+            if (!inPlayer || loadTv == null) return;
             updateLoadingText();
             ui.postDelayed(this, "loading", 500);
         }
@@ -6456,16 +6458,22 @@ public class MainActivity extends Activity {
         if (loadTv == null) return;
         long waited = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
         if (!playerReady && waited >= 15) {
+            if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+            loadTv.setVisibility(View.VISIBLE);
             loadTv.setText("等了 " + waited + " 秒还没开始播\n"
                     + "可能是格式不支持（mkv/rmvb/HDR 常见），或 CD2 没开、网络慢。\n"
                     + "可以点重试，或用其他播放器打开。");
             if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
         } else if (bufferingNow && playerReady) {
+            if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+            loadTv.setVisibility(View.VISIBLE);
             loadTv.setText("缓冲中…" + (bufferPct >= 0 ? " " + bufferPct + "%" : ""));
         } else {
-            loadTv.setText("正在加载…" + (bufferPct > 0 && bufferPct < 100 ? "缓冲 " + bufferPct + "% · " : "")
-                    + "已等待 " + waited + " 秒");
+            // No waiting text over the disc (reference layout);
+            // diagnosis appears only on timeout / failure above.
+            loadTv.setVisibility(View.GONE);
+            if (loadingBox != null) loadingBox.setVisibility(View.GONE);
         }
     }
     // Auto-hide is allowed ONLY while genuinely playing: paused,
@@ -6476,7 +6484,8 @@ public class MainActivity extends Activity {
         if (!inPlayer || seeking || volSeeking || bufferingNow) return false;
         if (panelView != null && panelView.getVisibility() == View.VISIBLE)
             return false;
-        if (loadingBox != null && loadingBox.getVisibility() == View.VISIBLE)
+        if (!playbackStarted) return false;
+        if (loadTv != null && loadTv.getVisibility() == View.VISIBLE)
             return false;
         try {
             return player != null && playerReady && player.isPlaying();
@@ -6765,40 +6774,62 @@ public class MainActivity extends Activity {
     // at 60% and is clamped so it never runs off the bottom in
     // landscape (v0.7.5 tall strip / truncated text).
     FrameLayout.LayoutParams loadingLayoutParams() {
-        int h = getResources().getDisplayMetrics().heightPixels;
+        // Diagnosis text/buttons: bottom-left, clear of the disc.
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                -2, -2, Gravity.TOP | Gravity.START);
-        int top = h * 60 / 100 - dp(60);
-        lp.topMargin = Math.max(dp(24), Math.min(top, h - dp(144)));
-        lp.leftMargin = dp(16);
+                -2, -2, Gravity.BOTTOM | Gravity.START);
+        lp.setMargins(dp(20), 0, dp(20), dp(120));
         return lp;
     }
     int discSizePx() {
-        // One size down from the old 118dp cap, fixed in both
-        // orientations so rotation never needs to resize the disc
-        // wrap/inner image built at player creation.
-        return dp(isTv() ? 88 : 76);
+        // Reference layout: big disc on the left, ~55% of screen
+        // height in landscape; portrait ~62% of width.
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        int px = portrait ? dm.widthPixels * 62 / 100
+                : Math.min(dm.heightPixels * 55 / 100, dm.widthPixels * 42 / 100);
+        return Math.max(dp(160), px);
     }
-    // discCol lives INSIDE loadingBox (a vertical LinearLayout) since
-    // v0.6.6, so its params must be LinearLayout.LayoutParams. The old
-    // FrameLayout.LayoutParams here crashed measure with
-    // ClassCastException whenever syncDisc saw an orientation change
-    // (discPortrait starts false, so any portrait start triggered it).
-    LinearLayout.LayoutParams discLayoutParams() {
+    // discCol is a direct child of the player root FrameLayout, so
+    // its params must be FrameLayout.LayoutParams (parent type must
+    // match -- the v0.7.4 ClassCastException lesson).
+    FrameLayout.LayoutParams discLayoutParams() {
         int discPx = discSizePx();
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(discPx, discPx);
-        lp.gravity = Gravity.START;
-        lp.setMargins(0, 0, 0, dp(8));
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                discPx, discPx, Gravity.TOP | Gravity.START);
+        lp.leftMargin = portrait ? (dm.widthPixels - discPx) / 2
+                : Math.max(dp(16), dm.widthPixels * 4 / 100);
+        lp.topMargin = Math.max(dp(72),
+                dm.heightPixels * (portrait ? 30 : 55) / 100 - discPx / 2);
         return lp;
     }
+    void resizeDiscChildren() {
+        int discPx = discSizePx();
+        if (discWrap != null) discWrap.setLayoutParams(
+                new FrameLayout.LayoutParams(discPx, discPx));
+        if (discIv != null) discIv.setLayoutParams(
+                new FrameLayout.LayoutParams(discPx, discPx));
+        if (discGloss != null) discGloss.setLayoutParams(
+                new FrameLayout.LayoutParams(discPx, discPx));
+        if (discHole != null) {
+            int holePx = Math.max(dp(36), discPx / 5);
+            discHole.setLayoutParams(new FrameLayout.LayoutParams(
+                    holePx, holePx, Gravity.CENTER));
+        }
+    }
     Bitmap plainDisc() {
-        Bitmap b = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
+        Bitmap b = Bitmap.createBitmap(720, 720, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(CARD2); cv.drawCircle(180, 180, 180, p);
-        p.setStyle(Paint.Style.STROKE); p.setColor(0xFF2C3A4C);
-        for (int r = 150; r >= 60; r -= 30) { p.setStrokeWidth(3); cv.drawCircle(180, 180, r, p); }
+        p.setColor(0xFF161D27); cv.drawCircle(360, 360, 360, p);
+        p.setStyle(Paint.Style.STROKE);
+        for (int r = 340; r >= 90; r -= 26) {
+            p.setColor(r % 52 == 0 ? 0xFF2C3A4C : 0xFF212B38);
+            p.setStrokeWidth(4); cv.drawCircle(360, 360, r, p);
+        }
         return b;
     }
     // 碟片：只在开始播放前的等待/加载阶段出现旋转，开始播放即消失且不再回来。
@@ -6812,6 +6843,7 @@ public class MainActivity extends Activity {
         if (portrait != discPortrait) {
             discPortrait = portrait;
             discCol.setLayoutParams(discLayoutParams());
+            resizeDiscChildren();
             if (loadingBox != null) loadingBox.setLayoutParams(loadingLayoutParams());
         }
         if (playingNow) {
@@ -6826,7 +6858,7 @@ public class MainActivity extends Activity {
             discCol.setVisibility(View.VISIBLE);
             if (discAnim == null) {
                 discAnim = ObjectAnimator.ofFloat(discWrap, "rotation", 0f, 360f);
-                discAnim.setDuration(10_000);
+                discAnim.setDuration(14_000);
                 discAnim.setRepeatCount(ValueAnimator.INFINITE);
                 discAnim.setInterpolator(new LinearInterpolator());
             }
@@ -7078,15 +7110,17 @@ public class MainActivity extends Activity {
         loadBox.setGravity(Gravity.START);
         // No card background (user request): transparent, just the
         // disc + waiting text sitting left-low over the video.
-        loadBox.setBackgroundColor(Color.TRANSPARENT);
+        // diagnosis card background set below
         loadBox.setPadding(dp(4), dp(6), dp(4), dp(6));
         loadBox.setMinimumWidth(dp(232));
+        loadBox.setBackground(roundBg(OVERLAY, R_CARD));
         loadSpin = new ProgressBar(this);
         loadSpin.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACC));
         // Spinner not added: disc + waiting text only (user request).
         // loadSpin object kept so visibility toggles elsewhere stay safe.
         loadSpin.setVisibility(View.GONE);
-        loadTv = tv("正在加载…", T_BODY, Color.WHITE);
+        loadTv = tv("", T_BODY, Color.WHITE);
+        loadTv.setVisibility(View.GONE);
         loadTv.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);
         loadTv.setGravity(Gravity.START);
         loadTv.setLineSpacing(dp(3), 1.1f);
@@ -7129,37 +7163,65 @@ public class MainActivity extends Activity {
                         surfaceFor(surfaceView.getSurfaceTexture()), hint, errTv);
         });
 
-        // ---- Disc poster: left circular record, spins while not playing ----
-        discCol = new LinearLayout(this);
-        ((LinearLayout) discCol).setOrientation(LinearLayout.VERTICAL);
-        ((LinearLayout) discCol).setGravity(Gravity.CENTER_HORIZONTAL);
+        // ---- Disc poster: big left circular record (reference
+        // layout), poster cropped round + centre hole + gloss
+        // rings, spins while waiting, no card, no waiting text ----
+        discCol = new FrameLayout(this);
         discWrap = new FrameLayout(this);
-        ImageView discIv = new ImageView(this);
-        discIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        discIv.setClipToOutline(true);
-        discIv.setOutlineProvider(new ViewOutlineProvider() {
+        ImageView discImage = new ImageView(this);
+        discIv = discImage;
+        discImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        discImage.setClipToOutline(true);
+        discImage.setOutlineProvider(new ViewOutlineProvider() {
             public void getOutline(View view, Outline o) {
                 o.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
         int discPx = discSizePx();
-        ((FrameLayout) discWrap).addView(discIv, new FrameLayout.LayoutParams(discPx, discPx));
+        ((FrameLayout) discWrap).addView(discImage,
+                new FrameLayout.LayoutParams(discPx, discPx));
+        View gloss = new View(this) {
+            protected void onDraw(Canvas cv) {
+                super.onDraw(cv);
+                int w = getWidth(), h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setStyle(Paint.Style.STROKE);
+                float cx = w / 2f, cy = h / 2f, r = Math.min(w, h) / 2f;
+                p.setColor(0x33FFFFFF); p.setStrokeWidth(Math.max(2f, r * 0.012f));
+                cv.drawCircle(cx, cy, r * 0.985f, p);
+                p.setColor(0x1FFFFFFF);
+                cv.drawCircle(cx, cy, r * 0.72f, p);
+                cv.drawCircle(cx, cy, r * 0.46f, p);
+                // soft gloss sweep
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(0x14FFFFFF);
+                android.graphics.Path path = new android.graphics.Path();
+                path.addCircle(cx, cy, r, android.graphics.Path.Direction.CW);
+                cv.clipPath(path);
+                cv.drawOval(cx - r * 1.15f, cy - r * 1.35f,
+                        cx + r * 0.25f, cy - r * 0.05f, p);
+            }
+        };
+        discGloss = gloss;
+        ((FrameLayout) discWrap).addView(gloss,
+                new FrameLayout.LayoutParams(discPx, discPx));
         View hole = new View(this);
+        discHole = hole;
         GradientDrawable holeBg = roundBg(Color.BLACK, R_PILL);
-        holeBg.setStroke(dp(2), 0x66FFFFFF);
+        holeBg.setStroke(dp(2), 0x88FFFFFF);
         hole.setBackground(holeBg);
-        int holePx = Math.max(dp(28), discPx / 4);
-        ((FrameLayout) discWrap).addView(hole, new FrameLayout.LayoutParams(holePx, holePx, Gravity.CENTER));
-        ((LinearLayout) discCol).addView(discWrap,
-                new LinearLayout.LayoutParams(discPx, discPx));
-        discPortrait = false;
-        // Disc inside the loading card, above spinner+text: one centred
-        // group, no overlap in either orientation.
-        discCol.setLayoutParams(discLayoutParams());
-        loadBox.addView(discCol, 0);
-        // No poster -> plain grooved disc face (no text spinning sideways).
-        if (!it.demo && it.posterUrl.isEmpty()) discIv.setImageBitmap(plainDisc());
-        else loadPoster(it, discIv, 360, true);
+        int holePx = Math.max(dp(36), discPx / 5);
+        ((FrameLayout) discWrap).addView(hole,
+                new FrameLayout.LayoutParams(holePx, holePx, Gravity.CENTER));
+        ((FrameLayout) discCol).addView(discWrap,
+                new FrameLayout.LayoutParams(discPx, discPx));
+        discPortrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        discCol.setVisibility(View.GONE);
+        root.addView(discCol, discLayoutParams());
+        if (!it.demo && it.posterUrl.isEmpty()) discImage.setImageBitmap(plainDisc());
+        else loadPoster(it, discImage, 720, true);
 
         // ---- Visible control layer (reference layout) ----
         FrameLayout ctl = new FrameLayout(this);
@@ -7791,6 +7853,7 @@ public class MainActivity extends Activity {
         releasePlayer();
         playerReady = false; playResumeMs = resumeMs;
         hint.setVisibility(View.GONE);
+        playbackStarted = false; // disc returns on retry
         startLoading();
         try {
             player = new MediaPlayer();
@@ -7844,15 +7907,13 @@ public class MainActivity extends Activity {
             player.setOnVideoSizeChangedListener((mp, w, h) -> { autoOrient(w, h); fitSurface(w, h); });
             player.setOnBufferingUpdateListener((mp, pct) -> {
                 bufferPct = pct;
-                if (loadingBox != null && loadingBox.getVisibility() == View.VISIBLE)
-                    updateLoadingText();
+                updateLoadingText();
             });
             player.setOnInfoListener((mp, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                     bufferingNow = true;
                     setControlsVisible(true); // resident while buffering
                     if (loadStartedAt == 0) loadStartedAt = System.currentTimeMillis();
-                    if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
                     if (loadSpin != null) loadSpin.setVisibility(View.VISIBLE);
                     if (retryBtn != null) retryBtn.setVisibility(View.GONE);
                     if (externalBtn != null) externalBtn.setVisibility(View.GONE);
@@ -7877,10 +7938,10 @@ public class MainActivity extends Activity {
                 }
                 if (loadSpin != null) loadSpin.setVisibility(View.GONE);
                 boolean online = it.srcId != null && it.srcId.startsWith("online");
-                if (loadTv != null) loadTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
+                if (loadTv != null) { loadTv.setVisibility(View.VISIBLE); loadTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
                         + (online ? "来源：" + it.srcName + " · " + it.fileName
                                 : "文件：" + it.fileName)
-                        + "\n" + (online ? onlineErrHint(extra) : errHint(extra)));
+                        + "\n" + (online ? onlineErrHint(extra) : errHint(extra))); }
                 if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
                 if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
                 hint.setVisibility(View.GONE);
@@ -7909,8 +7970,8 @@ public class MainActivity extends Activity {
             if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
             if (loadSpin != null) loadSpin.setVisibility(View.GONE);
             String hint2 = Core.netHint(e.getMessage());
-            if (loadTv != null) loadTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
-                    + (hint2 != null ? hint2 : e.getMessage()));
+            if (loadTv != null) { loadTv.setVisibility(View.VISIBLE); loadTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
+                    + (hint2 != null ? hint2 : e.getMessage())); }
             if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
             errTv.setVisibility(View.GONE);
