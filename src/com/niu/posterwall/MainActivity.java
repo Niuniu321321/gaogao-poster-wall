@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.5";
+    static final String APP_VERSION = "0.7.6";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
     Runnable onlineReturn; // back target while playing an online episode
     long onlineResumePos = 0; String onlineResumeEp = ""; // continue-play handoff
     ImageView detailHeroBg; // released before playback starts
+    ImageView detailHeroCard; // placeholder poster card until hero art lands
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -5306,7 +5307,10 @@ public class MainActivity extends Activity {
                     if (fb != null) {
                         if (r != null) r.state = 2;
                         w.setOnClickListener(null); w.setClickable(false);
-                        setPosterBitmap(w, fb, r == null ? 0 : r.aspectWidth, true);
+                        // Detail hero wants the blurred backdrop, not the
+                        // raw poster full-bleed (also hides placeholder card).
+                        if (w == detailHeroBg) setBlurred(w, fb);
+                        else setPosterBitmap(w, fb, r == null ? 0 : r.aspectWidth, true);
                     } else if (r != null) {
                         r.state = 3; showPosterFailure(w, r);
                     }
@@ -5632,23 +5636,31 @@ public class MainActivity extends Activity {
     }
     // ---------- Detail page v0.7.0 (reference layout, own assets) ----------
     // Hero: poster blown up, blurred + darkened, gradient into page bg,
-    // big centred title + meta line. No poster -> dark gradient only.
+    // big centred title + meta line. No poster (e.g. 低端影视 vod_pic is
+    // always "" — its mirror has no cover urls) or poster not landed yet
+    // -> centred placeholder poster card with the title, never empty black.
     FrameLayout detailHero(Core.Item posterItem, String title, String meta,
                            Runnable back) {
         FrameLayout hero = new FrameLayout(this);
         hero.setBackground(gradBg3(BANNER1, BANNER2, BANNER3, 0));
         hero.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 360 : 330)));
-        if (posterItem != null && (posterItem.demo
-                || !posterItem.posterUrl.isEmpty())) {
+        detailHeroBg = null; detailHeroCard = null;
+        boolean hasPic = posterItem != null && (posterItem.demo
+                || !posterItem.posterUrl.isEmpty());
+        Bitmap heroCached = null;
+        if (hasPic) {
+            heroCached = posterItem.demo ? demoPoster(posterItem)
+                    : memCache.get(posterItem.posterUrl + "|900");
+            if (heroCached == null && !posterItem.demo)
+                heroCached = memCache.get(posterItem.posterUrl + "|360");
+        }
+        if (hasPic) {
             ImageView bg = new ImageView(this);
             detailHeroBg = bg;
             bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
             bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
-            Bitmap cached = posterItem.demo ? demoPoster(posterItem)
-                    : memCache.get(posterItem.posterUrl + "|900");
-            if (cached == null && !posterItem.demo)
-                cached = memCache.get(posterItem.posterUrl + "|360");
+            Bitmap cached = heroCached;
             if (cached != null) setBlurred(bg, cached);
             else {
                 loadPoster(posterItem, bg, 360, true);
@@ -5674,6 +5686,21 @@ public class MainActivity extends Activity {
                         } catch (Throwable ignored) {}
                     }, d);
             }
+        }
+        if (heroCached == null) {
+            // Placeholder poster card: shown when the source gives no pic
+            // at all, while the real poster is still loading, and kept if
+            // the fetch fails. setBlurred hides it once art lands.
+            ImageView card = new ImageView(this);
+            card.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            card.setImageBitmap(placeholder(title, hasPic ? 0 : 2));
+            card.setElevation(dp(6));
+            roundClip(card, R_POSTER);
+            FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                    dp(104), dp(156), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            cardLp.topMargin = dp(30);
+            hero.addView(card, cardLp);
+            detailHeroCard = card;
         }
         View shade = new View(this);
         shade.setBackgroundColor(0x2E000000);
@@ -5725,6 +5752,10 @@ public class MainActivity extends Activity {
             int w = Math.max(16, Math.min(64, bmp.getWidth() / 14));
             int h = Math.max(16, Math.min(64, bmp.getHeight() / 14));
             iv.setImageBitmap(Bitmap.createScaledBitmap(bmp, w, h, true));
+            if (iv == detailHeroBg && detailHeroCard != null) {
+                detailHeroCard.setVisibility(View.GONE);
+                detailHeroCard = null;
+            }
         } catch (Throwable e) { try { iv.setImageBitmap(null); } catch (Throwable ignored) {} }
     }
     void releaseDetailHero() {
@@ -5733,6 +5764,7 @@ public class MainActivity extends Activity {
                 posterViews.remove(detailHeroBg);
                 detailHeroBg.setImageBitmap(null);
                 detailHeroBg = null;
+                detailHeroCard = null;
             }
         } catch (Throwable ignored) {}
     }
@@ -6726,20 +6758,26 @@ public class MainActivity extends Activity {
     // Loading card: truly centred (Gravity.CENTER, no margins) in both
     // orientations; the disc lives inside the card above the text, so
     // nothing overlaps and nothing drifts right in landscape.
-    // Loading card (disc + spinner + text) sits left-low, ~58% of
-    // screen height, per user request; same in both orientations.
+    // Loading overlay (disc + waiting text, transparent, no card
+    // background): left side and low (centre ~60% of screen height,
+    // per user), same in both orientations. Height is ~120dp
+    // (76 disc + one text line + padding); top margin centres that
+    // at 60% and is clamped so it never runs off the bottom in
+    // landscape (v0.7.5 tall strip / truncated text).
     FrameLayout.LayoutParams loadingLayoutParams() {
         int h = getResources().getDisplayMetrics().heightPixels;
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 -2, -2, Gravity.TOP | Gravity.START);
-        lp.topMargin = Math.max(dp(40), h * 58 / 100 - dp(140));
-        lp.leftMargin = dp(20);
+        int top = h * 60 / 100 - dp(60);
+        lp.topMargin = Math.max(dp(24), Math.min(top, h - dp(144)));
+        lp.leftMargin = dp(16);
         return lp;
     }
     int discSizePx() {
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
-        return Math.max(dp(84), Math.min(dp(118), (int) (shortSide * 0.30f)));
+        // One size down from the old 118dp cap, fixed in both
+        // orientations so rotation never needs to resize the disc
+        // wrap/inner image built at player creation.
+        return dp(isTv() ? 88 : 76);
     }
     // discCol lives INSIDE loadingBox (a vertical LinearLayout) since
     // v0.6.6, so its params must be LinearLayout.LayoutParams. The old
@@ -6751,7 +6789,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp =
                 new LinearLayout.LayoutParams(discPx, discPx);
         lp.gravity = Gravity.START;
-        lp.setMargins(0, 0, 0, dp(10));
+        lp.setMargins(0, 0, 0, dp(8));
         return lp;
     }
     Bitmap plainDisc() {
@@ -7038,19 +7076,26 @@ public class MainActivity extends Activity {
         LinearLayout loadBox = new LinearLayout(this);
         loadBox.setOrientation(LinearLayout.VERTICAL);
         loadBox.setGravity(Gravity.START);
-        loadBox.setBackground(roundBg(OVERLAY, R_CARD));
-        loadBox.setPadding(dp(24), dp(20), dp(24), dp(20));
+        // No card background (user request): transparent, just the
+        // disc + waiting text sitting left-low over the video.
+        loadBox.setBackgroundColor(Color.TRANSPARENT);
+        loadBox.setPadding(dp(4), dp(6), dp(4), dp(6));
+        loadBox.setMinimumWidth(dp(232));
         loadSpin = new ProgressBar(this);
         loadSpin.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACC));
-        LinearLayout.LayoutParams spinLp =
-                new LinearLayout.LayoutParams(dp(44), dp(44));
-        spinLp.gravity = Gravity.START;
-        loadBox.addView(loadSpin, spinLp);
+        // Spinner not added: disc + waiting text only (user request).
+        // loadSpin object kept so visibility toggles elsewhere stay safe.
+        loadSpin.setVisibility(View.GONE);
         loadTv = tv("正在加载…", T_BODY, Color.WHITE);
+        loadTv.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);
         loadTv.setGravity(Gravity.START);
-        loadTv.setLineSpacing(dp(4), 1.15f);
-        loadTv.setPadding(0, dp(12), 0, 0);
-        loadTv.setMaxWidth(dp(300));
+        loadTv.setLineSpacing(dp(3), 1.1f);
+        loadTv.setPadding(0, dp(8), 0, 0);
+        // Wide enough for "正在加载…已等待 99 秒" on one full line,
+        // never ellipsised; longer diagnostics wrap instead.
+        loadTv.setMinWidth(dp(200));
+        loadTv.setMaxWidth(dp(280));
+        loadTv.setEllipsize(null);
         loadBox.addView(loadTv);
         LinearLayout loadBtnRow = new LinearLayout(this);
         loadBtnRow.setOrientation(LinearLayout.HORIZONTAL);
