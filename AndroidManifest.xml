@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.niu.posterwall"
-    android:versionCode="48"
-    android:versionName="0.4.17">
+    android:versionCode="49"
+    android:versionName="0.4.18">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <!-- TV: same APK on phone + Android TV / 32-bit box (pure Java, no native libs) -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -29,7 +29,7 @@
         </intent>
     </queries>
     <application
-        android:label="高达放映厅"
+        android:label="GAOGAO放映厅"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/tv_banner"
         android:roundIcon="@mipmap/ic_launcher_round"

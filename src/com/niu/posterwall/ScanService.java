@@ -168,7 +168,7 @@ public class ScanService extends Service {
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         return b.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("高达放映厅 · 正在扫库")
+                .setContentTitle("GAOGAO放映厅 · 正在扫库")
                 .setContentText(status)
                 .setStyle(new Notification.BigTextStyle().bigText(status))
                 .setContentIntent(openAppIntent())
@@ -190,7 +190,7 @@ public class ScanService extends Service {
                 ? new Notification.Builder(ctx, CHANNEL_ID)
                 : new Notification.Builder(ctx);
         return b.setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("高达放映厅 · 扫库结束")
+                .setContentTitle("GAOGAO放映厅 · 扫库结束")
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(pi)

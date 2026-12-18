@@ -1,4 +1,4 @@
-# 高达放映厅（Gaoda Poster Wall）
+# GAOGAO放映厅（GAOGAO Poster Wall）
 
 手搓的安卓海报墙播放器：把 WebDAV 片源（例如 CloudDrive2 挂载的网盘）
 扫成海报墙媒体库，海报优先用你自己的 `poster.jpg` / `<视频名>-poster.jpg`，
@@ -22,7 +22,7 @@
   外挂 .srt/.ass 字幕、片头片尾跳过、睡眠定时
 - ISO/IMG 入库但原生播不了，可用其他播放器打开
 - 隐私锁（PIN）、观看记录清空、应用内检查更新（GitHub Releases）
-- 4 秒开机画面（小高达守海报墙，点按可跳过，设置里可关）
+- 4 秒开机画面（小机器人守海报墙，点按可跳过，设置里可关）
 
 片源密码只存在手机本机（应用私有存储），不上传任何服务器。
 
@@ -39,7 +39,7 @@
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
-./build.sh            # 产物 ./gaoda-poster-wall-v0.4.17.apk，可用 OUT= 指定路径
+./build.sh            # 产物 ./gaogao-poster-wall-v0.4.18.apk，可用 OUT= 指定路径
 ```
 
 签名用脚本同目录的 `debug.keystore`，不存在时自动生成一个 debug 签名。

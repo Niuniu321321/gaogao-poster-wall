@@ -118,11 +118,11 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.4.17";
+    static final String APP_VERSION = "0.4.18";
     static final String UPDATE_API =
-            "https://api.github.com/repos/Niuniu321321/gaoda-poster-wall/releases/latest";
+            "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
-            "https://github.com/Niuniu321321/gaoda-poster-wall/releases/latest";
+            "https://github.com/Niuniu321321/gaogao-poster-wall/releases/latest";
     // In-app update state (v0.4.15), kept across settings-page rebuilds.
     boolean updateBusy = false;
     String updateStatus = "";
@@ -1800,12 +1800,12 @@ public class MainActivity extends Activity {
         banner.setBackground(bannerBg);
         banner.setElevation(dp(3));
         banner.setPadding(dp(CARD_PAD), dp(7), dp(12), dp(7)); homeBanner = banner;
-        // App logo (抱头小高达) at the left of the title card.
+        // App logo (抱头小机器人) at the left of the title card.
         ImageView logo = new ImageView(this);
         int logoId = getResources().getIdentifier("ic_launcher", "mipmap", getPackageName());
         if (logoId != 0) logo.setImageResource(logoId);
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        logo.setContentDescription("高达放映厅 logo");
+        logo.setContentDescription("GAOGAO放映厅 logo");
         logo.setOutlineProvider(new ViewOutlineProvider() {
             @Override public void getOutline(View v, Outline o) {
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(12));
@@ -1817,7 +1817,7 @@ public class MainActivity extends Activity {
         banner.addView(logo, logoLp);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView appName = tv("高达放映厅", T_TITLE2, TXT);
+        TextView appName = tv("GAOGAO放映厅", T_TITLE2, TXT);
         appName.getPaint().setFakeBoldText(true);
         appName.setLetterSpacing(0.04f);
         titles.addView(appName);
@@ -2437,7 +2437,7 @@ public class MainActivity extends Activity {
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(BG);
         root.setPadding(dp(36), dp(24), dp(36), dp(24));
-        TextView t = tv("高达放映厅", T_TITLE, TXT);
+        TextView t = tv("GAOGAO放映厅", T_TITLE, TXT);
         t.getPaint().setFakeBoldText(true);
         t.setGravity(Gravity.CENTER);
         root.addView(t);
@@ -2633,7 +2633,7 @@ public class MainActivity extends Activity {
                 if (total <= 0) total = r.apkSize;
                 File dir = ApkProvider.updateDir(this);
                 String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
-                File out = new File(dir, "gaoda-poster-wall-" + safeTag + ".apk");
+                File out = new File(dir, "gaogao-poster-wall-" + safeTag + ".apk");
                 part = new File(dir, out.getName() + ".part");
                 long done = 0; long lastUi = 0;
                 try (InputStream in = c.getInputStream();
@@ -2734,7 +2734,7 @@ public class MainActivity extends Activity {
         TextView h = tv("设置", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
         root.addView(h);
         LinearLayout about = cardBox();
-        TextView aboutT = tv("高达放映厅", T_SECTION, TXT);
+        TextView aboutT = tv("GAOGAO放映厅", T_SECTION, TXT);
         aboutT.getPaint().setFakeBoldText(true);
         aboutT.setPadding(0, 0, 0, dp(4));
         about.addView(aboutT);
