@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.7";
+    static final String APP_VERSION = "0.7.8";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -6848,10 +6848,13 @@ public class MainActivity extends Activity {
         }
         if (playingNow) {
             if (discAnim != null) discAnim.cancel();
-            if (discCol.getVisibility() == View.VISIBLE) {
-                discCol.animate().alpha(0f).setDuration(350)
-                        .withEndAction(() -> discCol.setVisibility(View.GONE)).start();
-            }
+            // Synchronous removal, NO alpha fade: a fading hardware
+            // layer overlapping the TextureView blacked out the
+            // picture on device (progress ran, screen stayed black).
+            // GONE views neither draw nor occlude.
+            discCol.animate().cancel();
+            discCol.setAlpha(0f);
+            discCol.setVisibility(View.GONE);
         } else {
             discCol.animate().cancel();
             discCol.setAlpha(1f);
@@ -7089,6 +7092,7 @@ public class MainActivity extends Activity {
         root.setFocusable(false);
         ctrl.reset();
         surfaceView = new TextureView(this);
+        surfaceView.setOpaque(false);
         root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         TextView hint = tv("", 15, Color.WHITE); playerHint = hint;
         hint.setGravity(Gravity.CENTER);
@@ -7900,6 +7904,8 @@ public class MainActivity extends Activity {
                         prefs.getInt("skipIntroSec", 0), resumeMs, mp.getDuration());
                 if (startMs > 0) mp.seekTo((int) startMs);
                 mp.start();
+                postFit();
+                ui.postDelayed(this::postFit, "fitsettle", 400);
                 applySpeed();
                 updatePlayUi();
                 setControlsVisible(true);
@@ -7910,7 +7916,12 @@ public class MainActivity extends Activity {
                 updateLoadingText();
             });
             player.setOnInfoListener((mp, what, extra) -> {
-                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    playbackStarted = true;
+                    syncDisc(); // disc gone the moment frames render
+                    postFit();
+                    if (surfaceView != null) surfaceView.invalidate();
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                     bufferingNow = true;
                     setControlsVisible(true); // resident while buffering
                     if (loadStartedAt == 0) loadStartedAt = System.currentTimeMillis();
@@ -8007,10 +8018,19 @@ public class MainActivity extends Activity {
         if (vw > 0 && vh > 0) { videoW = vw; videoH = vh; }
         if (surfaceView == null || videoW <= 0 || videoH <= 0) return;
         View parent = (View) surfaceView.getParent();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int sw = parent != null && parent.getWidth() > 0 ? parent.getWidth()
-                : getResources().getDisplayMetrics().widthPixels;
+                : dm.widthPixels;
         int sh = parent != null && parent.getHeight() > 0 ? parent.getHeight()
-                : getResources().getDisplayMetrics().heightPixels;
+                : dm.heightPixels;
+        // Mid-rotation the parent can still report the old orientation's
+        // size while config already flipped; fitting to that stale box
+        // leaves the video tiny/off-screen black. Prefer metrics then.
+        boolean land = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        if ((land && sw < sh) || (!land && sw > sh)) {
+            sw = dm.widthPixels; sh = dm.heightPixels;
+        }
         if (sw <= 0 || sh <= 0) return;
         boolean swap = rotateDeg % 180 != 0;
         int effW = swap ? videoH : videoW, effH = swap ? videoW : videoH;
@@ -8023,8 +8043,15 @@ public class MainActivity extends Activity {
         android.view.ViewGroup.LayoutParams cur = surfaceView.getLayoutParams();
         // Skip identical layout params: re-setting them on every size/config
         // callback caused layout -> sizeChanged -> fit feedback churn.
-        if (cur == null || cur.width != nw || cur.height != nh)
+        if (cur == null || cur.width != nw || cur.height != nh) {
             surfaceView.setLayoutParams(new FrameLayout.LayoutParams(nw, nh, Gravity.CENTER));
+            try {
+                SurfaceTexture st = surfaceView.getSurfaceTexture();
+                if (st != null) st.setDefaultBufferSize(nw, nh);
+            } catch (Exception ignored) {}
+            surfaceView.requestLayout();
+            surfaceView.invalidate();
+        }
         if (surfaceView.getRotation() != rotateDeg) surfaceView.setRotation(rotateDeg);
     }
     void releasePlayer() {
