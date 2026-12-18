@@ -146,6 +146,13 @@ def call(key, path, ext, action, args_json):
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
+def release():
+    _cache.clear()
+    import gc
+    gc.collect()
+    return "released"
+
+
 def ping():
     import Crypto
     import requests

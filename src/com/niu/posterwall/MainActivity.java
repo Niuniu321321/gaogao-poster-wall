@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.2";
+    static final String APP_VERSION = "0.7.4";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -409,6 +409,38 @@ public class MainActivity extends Activity {
                     .show();
         } catch (Throwable ignored) {}
     }
+    // v0.7.3 breadcrumbs: online play died with no crash file (native
+    // kill/OOM), so each step is appended+fsynced synchronously; the
+    // surviving last line names where it died. Cleared on prepared /
+    // handled error, so a leftover file means it never got that far.
+    void crumb(String step) {
+        try {
+            java.io.FileOutputStream fos = openFileOutput("playlog.txt", MODE_APPEND);
+            fos.write((System.currentTimeMillis() + " " + step + "\n").getBytes("UTF-8"));
+            fos.flush(); fos.getFD().sync(); fos.close();
+        } catch (Throwable ignored) {}
+    }
+    void clearCrumbs() {
+        try { new java.io.File(getFilesDir(), "playlog.txt").delete(); }
+        catch (Throwable ignored) {}
+    }
+    void showPlayLogIfAny() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "playlog.txt");
+            if (!f.exists() || f.length() == 0) return;
+            byte[] buf = new byte[(int) Math.min(f.length(), 16384)];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int n = fis.read(buf); fis.close();
+            final String text = new String(buf, 0, Math.max(0, n), "UTF-8");
+            f.delete();
+            new AlertDialog.Builder(this)
+                    .setTitle("上次播放在这一步中断")
+                    .setMessage(Core.lastCrumb(text) + "\n\n" + text)
+                    .setPositiveButton("复制全文", (d, w) -> copyText("playlog", text))
+                    .setNegativeButton("知道了", null)
+                    .show();
+        } catch (Throwable ignored) {}
+    }
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         installCrashHandler();
@@ -426,7 +458,7 @@ public class MainActivity extends Activity {
         if (ScanService.running) { scanning = true; scanStatus = ScanService.statusText; }
         if (pinEnabled()) { locked = true; showLockScreen(); }
         else showHome();
-        ui.postDelayed(this::showCrashIfAny, 900);
+        ui.postDelayed(() -> { showCrashIfAny(); showPlayLogIfAny(); }, 900);
         // Resume unfinished .nfo backfill (process killed / updated):
         // unchecked items are re-derived from the index, paced gently.
         ui.postDelayed(() -> {
@@ -6677,8 +6709,18 @@ public class MainActivity extends Activity {
         int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
         return Math.max(dp(84), Math.min(dp(118), (int) (shortSide * 0.30f)));
     }
-    FrameLayout.LayoutParams discLayoutParams() {
-        return new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+    // discCol lives INSIDE loadingBox (a vertical LinearLayout) since
+    // v0.6.6, so its params must be LinearLayout.LayoutParams. The old
+    // FrameLayout.LayoutParams here crashed measure with
+    // ClassCastException whenever syncDisc saw an orientation change
+    // (discPortrait starts false, so any portrait start triggered it).
+    LinearLayout.LayoutParams discLayoutParams() {
+        int discPx = discSizePx();
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(discPx, discPx);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.setMargins(0, 0, 0, dp(10));
+        return lp;
     }
     Bitmap plainDisc() {
         Bitmap b = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
@@ -6916,7 +6958,8 @@ public class MainActivity extends Activity {
         }
     }
     void showPlayerInner(Core.Item it, long resumeMs) {
-        if (Core.isIso(it.fileName)) { showIsoDialog(it, resumeMs); return; }
+        crumb("6 showPlayer 进入");
+        if (Core.isIso(it.fileName)) { clearCrumbs(); showIsoDialog(it, resumeMs); return; }
         releaseDetailHero(); // free hero bitmap before decoder allocates
         clearNew(it);
         playing = it; inPlayer = true; fillMode = false;
@@ -7032,11 +7075,7 @@ public class MainActivity extends Activity {
         discPortrait = false;
         // Disc inside the loading card, above spinner+text: one centred
         // group, no overlap in either orientation.
-        LinearLayout.LayoutParams discLp =
-                new LinearLayout.LayoutParams(discPx, discPx);
-        discLp.gravity = Gravity.CENTER_HORIZONTAL;
-        discLp.setMargins(0, 0, 0, dp(10));
-        discCol.setLayoutParams(discLp);
+        discCol.setLayoutParams(discLayoutParams());
         loadBox.addView(discCol, 0);
         // No poster -> plain grooved disc face (no text spinning sideways).
         if (!it.demo && it.posterUrl.isEmpty()) discIv.setImageBitmap(plainDisc());
@@ -7668,6 +7707,7 @@ public class MainActivity extends Activity {
         return new Surface(st);
     }
     void startPlayer(Core.Item it, long resumeMs, Surface surface, TextView hint, TextView errTv) {
+        crumb("7 startPlayer");
         releasePlayer();
         playerReady = false; playResumeMs = resumeMs;
         hint.setVisibility(View.GONE);
@@ -7697,10 +7737,14 @@ public class MainActivity extends Activity {
                 // MediaPlayer drops custom headers on HLS segment requests
                 // and header-checking CDNs 403; route through local proxy
                 // so playlist + segments all carry the source's headers.
+                crumb("8 代理启动");
                 dataUrl = PlayProxy.wrap(it.videoUrl, headers);
+                crumb("8b 代理就绪");
             }
+            crumb("9 setDataSource");
             player.setDataSource(this, Uri.parse(dataUrl), headers);
             player.setOnPreparedListener(mp -> {
+                clearCrumbs(); // playback reached prepared: log served
                 playerReady = true;
                 playbackStarted = true;
                 syncDisc();
@@ -7743,6 +7787,7 @@ public class MainActivity extends Activity {
                 return true;
             });
             player.setOnErrorListener((mp, what, extra) -> {
+                clearCrumbs(); // handled error, not a silent death
                 playerReady = false;
                 stopLoading();
                 if (discCol != null) discCol.setVisibility(View.GONE);
@@ -7775,7 +7820,9 @@ public class MainActivity extends Activity {
                 updatePlayUi();
                 setControlsVisible(true);
             });
+            crumb("10 prepareAsync 调用");
             player.prepareAsync();
+            crumb("10b prepareAsync 已返回，等 prepared");
         } catch (Exception e) {
             stopLoading();
             if (discCol != null) discCol.setVisibility(View.GONE);
@@ -8948,18 +8995,22 @@ public class MainActivity extends Activity {
         catch (Throwable t) { showPlayError("打开在线播放", t); }
     }
     void playOnlineInner(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        clearCrumbs();
+        crumb("1 点播放 " + s.name + " " + ep.name);
         if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
             toast("正在向 py 源要播放地址…");
             int gen = ++onlineGen;
             pool.execute(() -> {
                 try {
+                    crumb("2 playerContent 开始");
                     String body = PySpider.call(this, s, "player",
                             "{\"flag\":" + org.json.JSONObject.quote(line.name)
                                     + ",\"id\":" + org.json.JSONObject.quote(ep.url) + "}");
+                    crumb("3 playerContent 返回");
                     Online.PlayResult r = Online.parsePlayResult(body);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
-                        if (r.url.isEmpty()) { toast("py 源没给出播放地址"); return; }
+                        if (r.url.isEmpty()) { clearCrumbs(); toast("py 源没给出播放地址"); return; }
                         resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
@@ -8974,7 +9025,9 @@ public class MainActivity extends Activity {
             int gen = ++onlineGen;
             pool.execute(() -> {
                 try {
+                    crumb("2 服务源要地址开始");
                     String body = httpGetText(Online.playUrl(s, line.name, ep.url));
+                    crumb("3 服务源地址返回");
                     Online.PlayResult r = Online.parsePlayResult(body);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
@@ -9002,6 +9055,7 @@ public class MainActivity extends Activity {
      *  No parse service is built in. */
     void resolveAndPlay(Online.Site s, Online.Vod vod, Online.Line line,
                         Online.Episode ep, Online.PlayResult r) {
+        crumb("4 解析判断 direct=" + Online.isDirectPlayable(r.url));
         if (Online.isDirectPlayable(r.url)) {
             onlinePlayHeaders = r.header;
             Online.Episode real = new Online.Episode();
@@ -9009,6 +9063,7 @@ public class MainActivity extends Activity {
             playOnlineDirect(s, vod, line, real);
             return;
         }
+        crumb("4b 走解析/嗅探");
         List<Online.Parse> cands = Online.parseCandidates(onlineParses, line.name);
         toast(cands.isEmpty() ? "正在嗅探播放地址…"
                 : "正在解析播放地址（" + cands.size() + " 个解析接口）…");
@@ -9136,6 +9191,12 @@ public class MainActivity extends Activity {
         if (ep.name.equals(onlineResumeEp) && onlineResumePos > pos)
             pos = onlineResumePos;
         onlineResumePos = 0; onlineResumeEp = "";
+        crumb("5 直链就绪，释放缓存进播放器");
+        // Decoder + proxy allocate next; drop poster/python caches so
+        // a big library + hero + spider instances can't OOM the play.
+        try { memCache.trimToSize(memCache.maxSize() / 4); } catch (Throwable ignored) {}
+        try { placeholderCache.clear(); } catch (Throwable ignored) {}
+        PySpider.releaseCache(this);
         showPlayer(it, pos > 5000 ? pos : 0);
     }
 

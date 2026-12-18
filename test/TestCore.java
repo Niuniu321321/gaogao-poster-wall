@@ -868,6 +868,9 @@ public class TestCore {
         check(Core.crashSummary(longCrash.toString()).length() > 0
                 && !Core.crashSummary(longCrash.toString()).contains("line29"),
                 "crash summary truncated");
+        check(Core.lastCrumb("1 a\n2 b\n").equals("2 b"), "last crumb");
+        check(Core.lastCrumb(null).isEmpty(), "last crumb null");
+        check(Core.lastCrumb("").isEmpty(), "last crumb empty");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

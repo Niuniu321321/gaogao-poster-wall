@@ -27,6 +27,13 @@ import java.util.concurrent.TimeUnit;
  * time-boxed so a stuck source cannot freeze the UI forever.
  */
 public class PySpider {
+    /** Drop cached spider instances before playback (memory). */
+    public static void releaseCache(android.content.Context ctx) {
+        try {
+            if (!Python.isStarted()) return;
+            Python.getInstance().getModule("gaogao_py").callAttr("release");
+        } catch (Throwable ignored) {}
+    }
     private static final ExecutorService PY = Executors.newSingleThreadExecutor();
     private static volatile boolean started = false;
 

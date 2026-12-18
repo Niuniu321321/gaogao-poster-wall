@@ -2083,6 +2083,13 @@ public class Core {
         if (lines.length > 14) sb.append("\n\u2026\uff08\u5168\u6587\u70b9\u590d\u5236\uff09");
         return sb.toString();
     }
+    /** Last breadcrumb line of a play log (where playback died). */
+    public static String lastCrumb(String text) {
+        if (text == null) return "";
+        String last = "";
+        for (String ln : text.split("\n")) if (!ln.trim().isEmpty()) last = ln.trim();
+        return last.length() > 160 ? last.substring(0, 160) : last;
+    }
     /** Score is displayable only when present and non-zero; never invent. */
     public static boolean hasScore(String score) {
         if (score == null) return false;
