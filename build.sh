@@ -3,7 +3,7 @@
 # Toolchain lookup (first match wins):
 #   JAVA_HOME / ANDROID_SDK_ROOT / ANDROID_HOME env vars,
 #   else $HOME/workspace/tools/{jdk,android-sdk} (author's layout).
-# Output APK: $OUT, default ./gaoda-poster-wall-v0.4.16.apk
+# Output APK: $OUT, default ./gaoda-poster-wall-v0.4.17.apk
 # Signing: debug.keystore next to this script; auto-generated if absent.
 # NOTE: in-app updates only install over builds signed with the SAME key.
 set -e
@@ -21,7 +21,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 JAVAC="$JAVA_HOME/bin/javac"; JAVA="$JAVA_HOME/bin/java"; KEYTOOL="$JAVA_HOME/bin/keytool"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
-OUT="${OUT:-$PWD/gaoda-poster-wall-v0.4.16.apk}"
+OUT="${OUT:-$PWD/gaoda-poster-wall-v0.4.17.apk}"
 rm -rf build && mkdir -p build/classes build/dex
 "$JAVAC" -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR" -d build/classes \
   $(find src -name '*.java')

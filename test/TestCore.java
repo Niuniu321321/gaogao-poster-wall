@@ -329,6 +329,15 @@ public class TestCore {
                 && Core.detailPosterHeight(1000, 10000, 100) == 350,
                 "detail poster placeholder/extreme clamp");
         // v0.4.4 skip / cols / PIN pure logic
+                check(Core.tvCols(1920) == 6 && Core.tvCols(1280) == 6
+                && Core.tvCols(960) == 5 && Core.tvCols(800) == 4, "tv cols by width");
+        check(Core.gridWindowForFocus(2207, 6, 60, 30, 0) == 0, "focus window stays");
+        check(Core.gridWindowForFocus(2207, 6, 60, 55, 0) > 0, "focus near bottom shifts");
+        int fw = Core.gridWindowForFocus(2207, 6, 60, 55, 0);
+        check(55 >= fw && 55 < fw + 60, "focus inside shifted window");
+        check(Core.gridWindowForFocus(2207, 6, 60, 2206, 0) == 2142, "focus last clamps");
+        check(Core.gridWindowForFocus(50, 6, 60, 49, 0) == 0, "focus small library");
+        check(Core.gridWindowForFocus(2207, 6, 60, 100, 84) == 84, "focus mid window stays");
         check(Core.clampCols(1) == 2 && Core.clampCols(3) == 3 && Core.clampCols(9) == 4,
                 "clamp cols 2-4");
         check(Core.introSkipTarget(true, 90, 0, 3600000) == 90000, "intro skip from start");

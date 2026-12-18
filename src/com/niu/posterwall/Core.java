@@ -620,6 +620,29 @@ public class Core {
     public static int clampCols(int cols) {
         return cols < 2 ? 2 : cols > 4 ? 4 : cols;
     }
+    // TV poster wall columns by screen width (dp): big wall, readable
+    // titles from the sofa. Phone keeps the user's 2/3/4 choice.
+    public static int tvCols(int widthDp) {
+        if (widthDp >= 1280) return 6;
+        if (widthDp >= 960) return 5;
+        return 4;
+    }
+    /** Window start for a focused index: keep the current window while
+     *  focus stays at least two rows from either edge, otherwise shift
+     *  (row-aligned) so focus lands with buffer rows around it. */
+    public static int gridWindowForFocus(int total, int cols, int window,
+                                         int focusIdx, int curStart) {
+        if (total <= window || cols <= 0) return 0;
+        int maxStart = ((total - window) / cols) * cols;
+        int cur = clampGridWindowStart(total, cols, window, curStart);
+        int focus = Math.max(0, Math.min(total - 1, focusIdx));
+        int edge = cols * 2;
+        if (focus >= cur + edge && focus < cur + window - edge) return cur;
+        int want = ((focus - window / 2) / cols) * cols;
+        if (focus < cur + edge) want = ((focus - edge) / cols) * cols;
+        if (want < 0) want = 0;
+        return Math.min(maxStart, want);
+    }
     // ---------- Poster-wall window (v0.4.8 large-library anti-freeze) ----------
     // The home GridView sits inside the page ScrollView (header, resume
     // card and horizontal rows scroll with it), so sizing it to every row

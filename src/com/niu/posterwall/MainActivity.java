@@ -1,6 +1,7 @@
 package com.niu.posterwall;
 
 import android.app.Activity;
+import android.app.UiModeManager;
 import android.app.AlertDialog;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
@@ -41,6 +42,7 @@ import android.text.TextWatcher;
 import android.util.Base64;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.graphics.SurfaceTexture;
@@ -116,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.4.16";
+    static final String APP_VERSION = "0.4.17";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaoda-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -281,12 +283,84 @@ public class MainActivity extends Activity {
 
     // ---- Splash video (v0.4.16): cold start only, tap to skip ----
     boolean splashActive = false;
+    // ---- TV mode (v0.4.17): same APK, remote-first on Android TV ----
+    Boolean tvModeCache = null;
+    String homeFocusUrl = ""; int homeFocusIdx = -1;
+    Button moreBtn; TextView playerHint;
+    boolean isTv() {
+        if (tvModeCache != null) return tvModeCache;
+        boolean tv = false;
+        try {
+            UiModeManager um = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+            if (um != null && um.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION)
+                tv = true;
+        } catch (Exception ignored) {}
+        if (!tv) {
+            try {
+                tv = !getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+                        && getPackageManager().hasSystemFeature("android.software.leanback");
+            } catch (Exception ignored) {}
+        }
+        tvModeCache = tv;
+        return tv;
+    }
+    int padDp() { return isTv() ? 48 : PAGE_PAD; }
+    // Make every clickable view remote-focusable with a clear focus
+    // scale; scroll containers themselves never take focus (they would
+    // swallow D-pad moves meant for the cards inside).
+    void tvify(View v) {
+        if (v == null || !isTv()) return;
+        if (v instanceof ScrollView || v instanceof HorizontalScrollView)
+            v.setFocusable(false);
+        else if (v.isClickable() || v instanceof EditText || v instanceof SeekBar
+                || v instanceof CheckBox || v instanceof Spinner) {
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(false);
+            if (!(v instanceof EditText) && !(v instanceof SeekBar)
+                    && v.getTag(0x7f0a0001) == null) {
+                v.setTag(0x7f0a0001, Boolean.TRUE);
+                v.setOnFocusChangeListener((view, has) -> {
+                    float sc = has ? 1.05f : 1f;
+                    view.animate().scaleX(sc).scaleY(sc).setDuration(120).start();
+                    if (has) view.bringToFront();
+                });
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) tvify(g.getChildAt(i));
+        }
+    }
+    void focusFirst(View root) {
+        if (!isTv() || root == null) return;
+        root.post(() -> { tvify(root); View f = firstFocusable(root);
+            if (f != null) f.requestFocus(); });
+    }
+    @Override public void setContentView(View view) {
+        super.setContentView(view);
+        if (isTv() && view != null) view.post(() -> tvify(view));
+    }
+    View firstFocusable(View v) {
+        if (v == null) return null;
+        if (v.isFocusable() && v.getVisibility() == View.VISIBLE
+                && (v instanceof Button || v instanceof EditText
+                || v instanceof CheckBox || v instanceof Spinner)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = firstFocusable(g.getChildAt(i));
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
     MediaPlayer splashPlayer;
     final Runnable splashTimeout = this::finishSplash;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        if (isTv()) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         sortMode = prefs.getInt("sortMode", 0);
         newUrls = new java.util.HashSet<>(prefs.getStringSet("newUrls", new java.util.HashSet<>()));
         // Splash first (cold start only: onResume never replays it);
@@ -318,12 +392,13 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(vw, vh);
         lp.gravity = Gravity.CENTER;
         root.addView(tv, lp);
-        TextView hint = tv("点按跳过", T_CAPTION, 0x99FFFFFF);
+        TextView hint = tv(isTv() ? "按确定或返回跳过" : "点按跳过", T_CAPTION, 0x99FFFFFF);
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2);
         hp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         hp.bottomMargin = dp(28);
         root.addView(hint, hp);
         root.setOnClickListener(v -> finishSplash());
+        if (isTv()) { root.setFocusable(true); root.requestFocus(); }
         setContentView(root);
         // Hard cap: whatever happens, home/lock shows within ~4.5s.
         ui.postDelayed(splashTimeout, 4500);
@@ -600,6 +675,10 @@ public class MainActivity extends Activity {
         GradientDrawable g = roundBg(color, radiusDp);
         g.setStroke(dp(1), stroke); return g;
     }
+    GradientDrawable focusBg(int color, int radiusDp) {
+        GradientDrawable g = roundBg(color, radiusDp);
+        g.setStroke(dp(3), ACC); return g;
+    }
     TextView label(String s) {
         TextView t = tv(s, T_CAPTION, SUB);
         t.setPadding(dp(2), dp(12), dp(2), dp(6));
@@ -608,7 +687,7 @@ public class MainActivity extends Activity {
         return t;
     }
     TextView tv(String s, int sp, int color) {
-        TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); return t;
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(isTv() ? sp * 1.25f : sp); t.setTextColor(color); return t;
     }
     GradientDrawable roundBg(int color, int radiusDp) {
         GradientDrawable g = new GradientDrawable();
@@ -635,6 +714,7 @@ public class MainActivity extends Activity {
                 new android.graphics.drawable.StateListDrawable();
         st.addState(new int[]{-android.R.attr.state_enabled},
                 strokeBg(DISABLED_BG, LINE, radiusDp));
+        st.addState(new int[]{android.R.attr.state_focused}, focusBg(pressed, radiusDp));
         st.addState(new int[]{android.R.attr.state_pressed},
                 strokeBg(pressed, stroke, radiusDp));
         st.addState(new int[]{}, strokeBg(normal, stroke, radiusDp));
@@ -647,6 +727,7 @@ public class MainActivity extends Activity {
                 new android.graphics.drawable.StateListDrawable();
         st.addState(new int[]{-android.R.attr.state_enabled},
                 roundBg(PRIMARY_DISABLED, radiusDp));
+        st.addState(new int[]{android.R.attr.state_focused}, focusBg(ACC_DARK, radiusDp));
         st.addState(new int[]{android.R.attr.state_pressed},
                 strokeGradBg(pressed, pressed, stroke, radiusDp));
         st.addState(new int[]{}, strokeGradBg(c1, c2, stroke, radiusDp));
@@ -658,6 +739,7 @@ public class MainActivity extends Activity {
                 new android.graphics.drawable.StateListDrawable();
         st.addState(new int[]{-android.R.attr.state_enabled},
                 roundBg(DISABLED_BG, radiusDp));
+        st.addState(new int[]{android.R.attr.state_focused}, focusBg(pressed, radiusDp));
         st.addState(new int[]{android.R.attr.state_pressed}, roundBg(pressed, radiusDp));
         st.addState(new int[]{}, roundBg(normal, radiusDp));
         return st;
@@ -811,7 +893,7 @@ public class MainActivity extends Activity {
     LinearLayout col() {
         LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL);
         l.setBackgroundColor(BG);
-        l.setPadding(dp(PAGE_PAD), dp(8), dp(PAGE_PAD), dp(24)); return l;
+        l.setPadding(dp(padDp()), dp(isTv() ? 27 : 8), dp(padDp()), dp(isTv() ? 27 : 24)); return l;
     }
 
 
@@ -1582,13 +1664,13 @@ public class MainActivity extends Activity {
         card.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
         card.setElevation(dp(2));
         card.setPadding(dp(6), dp(6), dp(6), dp(6));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(92), -2);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(isTv() ? 140 : 92), -2);
         clp.setMargins(0, dp(2), dp(10), dp(2)); card.setLayoutParams(clp);
         FrameLayout frame = new FrameLayout(this);
         ImageView iv = new ImageView(this);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         iv.setBackgroundColor(CARD2);
-        iv.setLayoutParams(new FrameLayout.LayoutParams(dp(76), dp(hPosterHDp)));
+        iv.setLayoutParams(new FrameLayout.LayoutParams(dp(isTv() ? 124 : 76), dp(hPosterHDp)));
         if (homeBuilding) homeHPosterIvs.add(iv);
         roundClip(iv, R_POSTER);
         loadPoster(it, iv);
@@ -1622,7 +1704,7 @@ public class MainActivity extends Activity {
             layers.setId(0, android.R.id.background);
             layers.setId(1, android.R.id.progress);
             pb.setProgressDrawable(layers);
-            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(dp(76), dp(5));
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(dp(isTv() ? 124 : 76), dp(5));
             pbLp.setMargins(0, dp(4), 0, 0);
             pb.setLayoutParams(pbLp);
             card.addView(pb);
@@ -1630,7 +1712,7 @@ public class MainActivity extends Activity {
         TextView tt = tv(it.title, T_SMALL, TXT);
         tt.setMaxLines(1); tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tt.setPadding(0, dp(2), 0, 0);
-        tt.setLayoutParams(new LinearLayout.LayoutParams(dp(76), -2));
+        tt.setLayoutParams(new LinearLayout.LayoutParams(dp(isTv() ? 124 : 76), -2));
         card.addView(tt);
         if (!withProgress) { // continue cards: progress bar says it, no extra line
             String sub = (it.year.isEmpty() ? "" : it.year + " · ") + Core.shortCategory(it.category);
@@ -1703,12 +1785,12 @@ public class MainActivity extends Activity {
     void showHome() { showHome(curTab == 1 ? 1 : 0); }
     void showHome(int tab) {
         stopVideo();
-        gridPosterDeltaPx = 0; hPosterHDp = 114; gridWindowStart = 0; gridRowPitchPx = 0;
+        gridPosterDeltaPx = 0; hPosterHDp = isTv() ? 186 : 114; gridWindowStart = 0; gridRowPitchPx = 0;
         homeHPosterIvs.clear(); homeSpacers = null; homeAllHeader = null;
         final int fitToken = ++homeFitToken;
         LinearLayout page = col(); homePage = page;
         // Tight top/bottom so 最近添加 whole card shows above the nav.
-        page.setPadding(dp(PAGE_PAD), dp(6), dp(PAGE_PAD), 0);
+        page.setPadding(dp(padDp()), dp(isTv() ? 27 : 6), dp(padDp()), 0);
         // Header banner
         LinearLayout banner = new LinearLayout(this);
         banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -1890,7 +1972,19 @@ public class MainActivity extends Activity {
         homeBuilding = false;
         grid = new GridView(this);
         grid.setNumColumns(gridCols()); grid.setHorizontalSpacing(dp(10)); grid.setVerticalSpacing(dp(10));
-        grid.setSelector(new android.graphics.drawable.ColorDrawable(0x00000000));
+        if (isTv()) {
+            android.graphics.drawable.StateListDrawable sel =
+                    new android.graphics.drawable.StateListDrawable();
+            GradientDrawable foc = new GradientDrawable();
+            foc.setColor(0x224DA3FF); foc.setStroke(dp(3), ACC);
+            foc.setCornerRadius(dp(R_CARD));
+            sel.addState(new int[]{android.R.attr.state_focused}, foc);
+            sel.addState(new int[]{android.R.attr.state_selected}, foc);
+            sel.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(0));
+            grid.setSelector(sel);
+            grid.setDrawSelectorOnTop(true);
+            grid.setFocusable(true);
+        } else grid.setSelector(new android.graphics.drawable.ColorDrawable(0x00000000));
         grid.setVerticalScrollBarEnabled(false);
         adapter = new BaseAdapter() {
             public int getCount() {
@@ -1971,8 +2065,30 @@ public class MainActivity extends Activity {
             }
             public void onScroll(AbsListView v, int f, int c, int t) {}
         });
-        grid.setOnItemClickListener((p, v, i, id) ->
-                showDetail(shown.get(gridWindowStart + i)));
+        grid.setOnItemClickListener((p, v, i, id) -> {
+            Core.Item selIt = shown.get(gridWindowStart + i);
+            homeFocusUrl = selIt.videoUrl; homeFocusIdx = gridWindowStart + i;
+            showDetail(selIt);
+        });
+        grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int i, long id) {
+                if (!isTv()) return;
+                int idx = gridWindowStart + i;
+                homeFocusIdx = idx;
+                if (idx >= 0 && idx < shown.size()) homeFocusUrl = shown.get(idx).videoUrl;
+                int want = Core.gridWindowForFocus(shown.size(), gridCols(),
+                        Core.GRID_WINDOW, idx, gridWindowStart);
+                if (want != gridWindowStart) {
+                    gridWindowStart = want;
+                    layoutGridWindow();
+                    if (adapter != null) adapter.notifyDataSetChanged();
+                    final int selPos = idx - gridWindowStart;
+                    grid.post(() -> { grid.setSelection(selPos); scrollGridToFocus(idx); });
+                    scheduleRefill(120);
+                } else scrollGridToFocus(idx);
+            }
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
         grid.setOnItemLongClickListener((p, v, i, id) -> {
             toggleFav(shown.get(gridWindowStart + i)); refresh(); return true;
         });
@@ -1991,7 +2107,7 @@ public class MainActivity extends Activity {
         outer.addView(grid, new LinearLayout.LayoutParams(-1, gridH));
         outer.addView(gridBottomSpacer, new LinearLayout.LayoutParams(-1, 0));
         grid.setClipToPadding(false);
-        grid.setPadding(dp(PAGE_PAD), dp(2), dp(PAGE_PAD), dp(16));
+        grid.setPadding(dp(padDp()), dp(2), dp(padDp()), dp(16));
         // Bottom nav sits below the scroll view (not an overlay), so a
         // small bottom margin is enough for the last row to show fully.
         outer.setPadding(0, 0, 0, dp(16));
@@ -2004,10 +2120,40 @@ public class MainActivity extends Activity {
         homeSv = sv;
         setContentView(withNav(sv, tab));
         refresh();
-        if (homeSpacers != null) sv.post(() -> fitHomeFirstScreen(fitToken, 0));
+        if (isTv()) restoreHomeFocus();
+        else if (homeSpacers != null) sv.post(() -> fitHomeFirstScreen(fitToken, 0));
         if (scanning && !scanStatus.isEmpty()) setStatus(scanStatus);
     }
 
+    void scrollGridToFocus(int idx) {
+        if (!isTv() || homeSv == null || grid == null || idx < 0) return;
+        int cols = gridCols();
+        int row = Math.max(0, (idx - gridWindowStart) / cols);
+        int y = grid.getTop() + row * gridRowPitch()
+                - Math.max(0, homeSv.getHeight() / 3);
+        homeSv.smoothScrollTo(0, Math.max(0, y));
+    }
+    void restoreHomeFocus() {
+        if (!isTv() || grid == null || shown.isEmpty()) return;
+        int idx = -1;
+        if (!homeFocusUrl.isEmpty())
+            for (int i = 0; i < shown.size(); i++)
+                if (shown.get(i).videoUrl.equals(homeFocusUrl)) { idx = i; break; }
+        if (idx < 0) idx = Math.min(Math.max(0, homeFocusIdx), shown.size() - 1);
+        int want = Core.gridWindowForFocus(shown.size(), gridCols(),
+                Core.GRID_WINDOW, idx, gridWindowStart);
+        if (want != gridWindowStart) {
+            gridWindowStart = want;
+            layoutGridWindow();
+            if (adapter != null) adapter.notifyDataSetChanged();
+        }
+        final int fIdx = idx;
+        grid.post(() -> {
+            grid.requestFocus();
+            grid.setSelection(fIdx - gridWindowStart);
+            scrollGridToFocus(fIdx);
+        });
+    }
     // v0.4.1 first-screen fit: no half card peeking above the bottom nav.
     // Measured on the real layout (any screen height / font scale):
     //  - 全部影片 first row must show whole: if it is cut by a modest
@@ -2325,6 +2471,7 @@ public class MainActivity extends Activity {
         tip.setPadding(0, dp(16), 0, 0);
         root.addView(tip);
         setContentView(root);
+        focusFirst(root);
     }
 
 
@@ -2682,6 +2829,7 @@ public class MainActivity extends Activity {
         root.addView(tips);
         statusTv = tv("", T_SMALL, SUB); root.addView(statusTv);
         setContentView(withNav(sv, 3));
+        focusFirst(root);
     }
     java.util.Map<String, Integer> categoryCounts() {
         // Merged-card counts from the once-built group cache; collapse()
@@ -2723,12 +2871,19 @@ public class MainActivity extends Activity {
         c.addAll(cats);
         return c;
     }
-    int gridCols() { return Core.clampCols(prefs.getInt("gridCols", 3)); }
+    int gridCols() {
+        if (isTv()) {
+            int wDp = (int) (getResources().getDisplayMetrics().widthPixels
+                    / getResources().getDisplayMetrics().density);
+            return Core.tvCols(wDp);
+        }
+        return Core.clampCols(prefs.getInt("gridCols", 3));
+    }
     // Exact poster width: screen - page margins - gaps - cell padding, /cols.
     int posterW() {
         int cols = gridCols();
         int cellW = (getResources().getDisplayMetrics().widthPixels
-                - dp(PAGE_PAD * 2) - dp(10 * (cols - 1))) / cols;
+                - dp(padDp() * 2) - dp(10 * (cols - 1))) / cols;
         return cellW - dp(16);
     }
     int parseYear(String y) {
@@ -2771,6 +2926,7 @@ public class MainActivity extends Activity {
     void maybeShiftGridWindow(int scrollY) {
         if (grid == null || homePage == null || shown.size() <= Core.GRID_WINDOW)
             return;
+        if (isTv() && grid.hasFocus()) return; // focus drives the window
         int cols = gridCols();
         int pitch = gridRowPitch();
         int gridTop = homePage.getHeight() + dp(2);
@@ -2856,7 +3012,7 @@ public class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(BG);
-        page.setPadding(dp(PAGE_PAD), dp(8), dp(PAGE_PAD), dp(10));
+        page.setPadding(dp(padDp()), dp(isTv() ? 27 : 8), dp(padDp()), dp(isTv() ? 27 : 10));
         TextView h = tv("片源", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
         page.addView(h);
         TextView sub = tv("启用的合并扫进海报墙 · 密码只存本机 · 点卡片展开编辑", T_CAPTION, SUB);
@@ -3081,6 +3237,7 @@ public class MainActivity extends Activity {
             demoMode = false; showHome(0); startScan();
         });
         setContentView(withNav(page, 2));
+        focusFirst(page);
     }
     List<Source> collectSources(List<Source> list, List<EditText[]> fields,
                                  List<CheckBox> checks) {
@@ -3221,6 +3378,7 @@ public class MainActivity extends Activity {
         bBack.setOnClickListener(v -> showSettings(list, idx));
         root.addView(bBack);
         setContentView(sv);
+        focusFirst(root);
         pool.execute(() -> {
             List<String[]> dirs = new ArrayList<>(); // {name, childUrl}
             String err = null;
@@ -5273,7 +5431,7 @@ public class MainActivity extends Activity {
         box.setVisibility(View.VISIBLE);
         LinearLayout row = null;
         int used = 0;
-        int maxW = getResources().getDisplayMetrics().widthPixels - dp(PAGE_PAD * 2);
+        int maxW = getResources().getDisplayMetrics().widthPixels - dp(padDp() * 2);
         for (String[] c : chips) {
             boolean clickable = !c[1].isEmpty();
             TextView chip = chip(c[0], false);
@@ -5306,6 +5464,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
         LinearLayout root = col(); sv.addView(root);
         Button bBack = btn("‹ 返回");
+        homeFocusUrl = it.videoUrl;
         bBack.setOnClickListener(v -> showHome());
         LinearLayout backRow = new LinearLayout(this);
         backRow.addView(bBack);
@@ -5319,7 +5478,7 @@ public class MainActivity extends Activity {
         // loadPoster resizes to the real poster aspect: complete, uncropped,
         // no letterbox bars for portrait or landscape artwork.
         int w = Math.min(dp(560),
-                getResources().getDisplayMetrics().widthPixels - dp(PAGE_PAD * 2));
+                getResources().getDisplayMetrics().widthPixels - dp(padDp() * 2));
         LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
                 w, Core.detailPosterHeight(w, 0, 0));
         ivLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -5592,6 +5751,7 @@ public class MainActivity extends Activity {
         if (!it.demo && (it.plot.isEmpty() || !it.nfoChecked))
             fetchPlot(it, plotTv, diagTv, t, meta, chipsBox);
         setContentView(sv);
+        if (isTv()) bPlay.post(() -> bPlay.requestFocus());
     }
     // Plot missing from the index: PROPFIND the video's folder, GET every
     // .nfo in it (then recorded/<video>.nfo/movie.nfo fallbacks), cache hit.
@@ -5728,6 +5888,7 @@ public class MainActivity extends Activity {
     android.graphics.drawable.StateListDrawable pressBg(int radiusDp) {
         android.graphics.drawable.StateListDrawable st =
                 new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{android.R.attr.state_focused}, focusBg(0x334DA3FF, radiusDp));
         st.addState(new int[]{android.R.attr.state_pressed}, roundBg(0x40FFFFFF, radiusDp));
         st.addState(new int[]{}, roundBg(0x00000000, radiusDp));
         return st;
@@ -6021,6 +6182,11 @@ public class MainActivity extends Activity {
         }
         panelView.setVisibility(View.VISIBLE);
         setControlsVisible(true);
+        if (isTv()) panelBox.post(() -> {
+            tvify(panelBox);
+            View f = firstFocusable(panelBox);
+            if (f != null) f.requestFocus();
+        });
     }
     void updateStatusBar() {
         lastStatusAt = System.currentTimeMillis();
@@ -6369,7 +6535,7 @@ public class MainActivity extends Activity {
         ctrl.reset();
         surfaceView = new TextureView(this);
         root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        TextView hint = tv("", 15, Color.WHITE);
+        TextView hint = tv("", 15, Color.WHITE); playerHint = hint;
         hint.setGravity(Gravity.CENTER);
         hint.setLineSpacing(dp(3), 1.1f);
         hint.setBackground(roundBg(OVERLAY, R_CARD)); hint.setPadding(dp(18), dp(12), dp(18), dp(12));
@@ -6522,7 +6688,7 @@ public class MainActivity extends Activity {
         rotateBtn.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(36)));
         rotateBtn.setPadding(dp(6), 0, dp(6), 0);
         top.addView(rotateBtn);
-        Button moreBtn = iconBtn("…");
+        moreBtn = iconBtn("…");
         top.addView(moreBtn);
         topBox.addView(top);
         ctl.addView(topBox, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -6589,7 +6755,7 @@ public class MainActivity extends Activity {
         if (portraitNow) fillBtn.setVisibility(View.GONE);
         row.addView(fillBtn);
         bottom.addView(row);
-        tipTv = tv("左右滑动快退/快进 · 双击左/右 -10/+10秒 · 长按 2× · 左滑亮度 · 右滑音量", T_TIP, TIP_TXT);
+        tipTv = tv(isTv() ? "确定 暂停/继续 · 左右键 快退/快进10秒 · 上下键 音量 · 菜单键 更多 · 返回 退出" : "左右滑动快退/快进 · 双击左/右 -10/+10秒 · 长按 2× · 左滑亮度 · 右滑音量", T_TIP, TIP_TXT);
         tipTv.setGravity(Gravity.CENTER);
         tipTv.setSingleLine(true);
         tipTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -7259,6 +7425,7 @@ public class MainActivity extends Activity {
         subtitleTv = null; tipTv = null; bottomBox = null; epBtn = null; lineBtn = null;
         cues = new ArrayList<>(); sleepAtMs = 0; sleepAtEnd = false;
         fillTopBtn = null; nextBtn = null; volBtn = null; volBar = null; volPctTv = null;
+        moreBtn = null; playerHint = null;
         durTimeTv = null; clockTv = null; netTv = null; battTv = null;
         if (discAnim != null) { discAnim.cancel(); discAnim = null; }
         discCol = null; discWrap = null; panelView = null; panelBox = null;
@@ -7272,8 +7439,81 @@ public class MainActivity extends Activity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     @Override public void onBackPressed() {
+        if (splashActive) { finishSplash(); return; }
+        if (panelView != null && panelView.getVisibility() == View.VISIBLE) {
+            panelView.setVisibility(View.GONE);
+            if (playBtn != null) playBtn.requestFocus();
+            return;
+        }
         if (surfaceView != null && playing != null) { savePos(); showDetail(playing); }
         else super.onBackPressed();
+    }
+    // ---- Remote keys (v0.4.17) ----
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (splashActive) {
+            if (down && (code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_SPACE
+                    || code == KeyEvent.KEYCODE_BACK)) { finishSplash(); return true; }
+            return super.dispatchKeyEvent(e);
+        }
+        if (!inPlayer || surfaceView == null) return super.dispatchKeyEvent(e);
+        boolean panelOpen = panelView != null
+                && panelView.getVisibility() == View.VISIBLE;
+        if (!down) {
+            // Swallow key-up for keys we handle on down, so buttons do
+            // not also fire a click on release.
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || code == KeyEvent.KEYCODE_MENU) return true;
+            return super.dispatchKeyEvent(e);
+        }
+        switch (code) {
+            case KeyEvent.KEYCODE_MENU:
+                setControlsVisible(true);
+                if (moreBtn != null) moreBtn.performClick();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                togglePlay(); setControlsVisible(true); return true;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                seekBy(safePos(), 30000, playerHint); setControlsVisible(true); return true;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                seekBy(safePos(), -30000, playerHint); setControlsVisible(true); return true;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                if (nextBtn != null) nextBtn.performClick(); return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (panelOpen) return super.dispatchKeyEvent(e);
+                View foc = getCurrentFocus();
+                if (controlsVisible && foc instanceof Button) return super.dispatchKeyEvent(e);
+                if (e.getRepeatCount() == 0) { togglePlay(); setControlsVisible(true); }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (panelOpen || controlsVisible) return super.dispatchKeyEvent(e);
+                seekBy(safePos(), code == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000,
+                        playerHint);
+                setControlsVisible(true);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (panelOpen || controlsVisible) return super.dispatchKeyEvent(e);
+                if (audioMgr != null) {
+                    audioMgr.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            code == KeyEvent.KEYCODE_DPAD_UP
+                                    ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+                    syncVolume();
+                }
+                setControlsVisible(true);
+                return true;
+            default:
+                return super.dispatchKeyEvent(e);
+        }
     }
 
     // ---------- Index cache ----------

@@ -39,7 +39,7 @@
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
-./build.sh            # 产物 ./gaoda-poster-wall-v0.4.16.apk，可用 OUT= 指定路径
+./build.sh            # 产物 ./gaoda-poster-wall-v0.4.17.apk，可用 OUT= 指定路径
 ```
 
 签名用脚本同目录的 `debug.keystore`，不存在时自动生成一个 debug 签名。
