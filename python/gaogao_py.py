@@ -44,11 +44,29 @@ def _norm(result):
     return result
 
 
+def _diag(action, captured):
+    """Short, token-free summary of what the source printed, for the
+    empty-list diagnostic line. Long token-like runs are masked."""
+    import re
+    lines = [ln.strip() for ln in (captured or "").splitlines() if ln.strip()]
+    tail = ""
+    for ln in reversed(lines):
+        if any(k in ln for k in ("失败", "错误", "异常", "error", "Error",
+                                 "Exception", "HTTP")):
+            tail = ln
+            break
+    if not tail and lines:
+        tail = lines[-1]
+    tail = re.sub(r"[A-Za-z0-9._\-+/=]{24,}", "<…>", tail)[:160]
+    return action + " 返回 0 条" + ("；源日志：" + tail if tail else "")
+
+
 def call(key, path, ext, action, args_json):
     """Returns a JSON string. Raises on source errors (Java shows it)."""
     args = json.loads(args_json or "{}")
     spider = _load(key, path, ext)
-    with contextlib.redirect_stdout(io.StringIO()):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
         if action == "home":
             result = spider.homeContent(True)
             try:
@@ -72,7 +90,10 @@ def call(key, path, ext, action, args_json):
                 str(args.get("flag", "")), str(args.get("id", "")), [])
         else:
             raise ValueError("unknown action " + action)
-    return json.dumps(_norm(result), ensure_ascii=False, default=str)
+    result = _norm(result)
+    if isinstance(result, dict) and not result.get("list"):
+        result["_diag"] = _diag(action, buf.getvalue())
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 def ping():

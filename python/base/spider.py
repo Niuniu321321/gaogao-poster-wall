@@ -85,20 +85,37 @@ class Spider:
         return []
 
     # ---- HTTP helpers ----
+    # Many sources override __init__ without super().__init__(), so
+    # _session/header may never be set; create them lazily instead of
+    # assuming the base constructor ran.
+    def _get_session(self):
+        s = self.__dict__.get("_session")
+        if s is None:
+            s = requests.Session()
+            self.__dict__["_session"] = s
+        return s
+
+    def _base_headers(self):
+        h = self.__dict__.get("header")
+        return dict(h) if isinstance(h, dict) else {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 13) "
+                          "AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+        }
+
     def fetch(self, url, headers=None, cookies=None, timeout=15, **kw):
-        h = dict(self.header)
+        h = self._base_headers()
         if headers:
             h.update(headers)
-        return self._session.get(url, headers=h, cookies=cookies,
-                                 timeout=timeout, **kw)
+        return self._get_session().get(url, headers=h, cookies=cookies,
+                                       timeout=timeout, **kw)
 
     def post(self, url, headers=None, data=None, json=None,
              cookies=None, timeout=15, **kw):
-        h = dict(self.header)
+        h = self._base_headers()
         if headers:
             h.update(headers)
-        return self._session.post(url, headers=h, data=data, json=json,
-                                  cookies=cookies, timeout=timeout, **kw)
+        return self._get_session().post(url, headers=h, data=data, json=json,
+                                        cookies=cookies, timeout=timeout, **kw)
 
     def html(self, text):
         return _Html(text)

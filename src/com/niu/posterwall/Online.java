@@ -293,6 +293,8 @@ public class Online {
         public List<Cat> cats = new ArrayList<>();
         public List<Vod> vods = new ArrayList<>();
         public int page = 1, pageCount = 1, total = 0;
+        /** Empty-list diagnostic from the py runner (no tokens). */
+        public String diag = "";
     }
 
     static Vod vodFromJson(Map<String, Object> m) {
@@ -324,6 +326,7 @@ public class Online {
         pg.page = num(root, "page", 1);
         pg.pageCount = num(root, "pagecount", 1);
         pg.total = num(root, "total", 0);
+        pg.diag = str(root, "_diag");
         List<Object> cls = asList(root.get("class"));
         if (cls != null) for (Object o : cls) {
             Map<String, Object> m = asMap(o);

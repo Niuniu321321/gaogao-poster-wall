@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.6.0";
+    static final String APP_VERSION = "0.6.1";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -7890,7 +7890,8 @@ public class MainActivity extends Activity {
             loading.setPadding(0, dp(40), 0, dp(40));
             root.addView(loading);
         } else if (pg.vods.isEmpty()) {
-            TextView empty = tv("这里没有片子（或源返回为空）", T_BODY, SUB);
+            TextView empty = tv("这里没有片子（或源返回为空）"
+                    + (pg.diag.isEmpty() ? "" : "\n" + pg.diag), T_BODY, SUB);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(0, dp(40), 0, dp(40));
             root.addView(empty);
