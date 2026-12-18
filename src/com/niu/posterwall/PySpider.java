@@ -38,6 +38,19 @@ public class PySpider {
         }
     }
 
+    /** Chaquopy errors may carry a whole traceback; keep the last
+     *  error line so e.g. "ModuleNotFoundError: No module named
+     *  'lxml'" shows in full instead of being truncated. */
+    public static String shortPyError(String msg) {
+        if (msg == null || msg.trim().isEmpty()) return "py 源执行出错";
+        String last = "";
+        for (String ln : msg.split("\n")) {
+            String t = ln.trim();
+            if (!t.isEmpty()) last = t;
+        }
+        return last.isEmpty() ? msg.trim() : last;
+    }
+
     static String md5(String s) {
         try {
             byte[] d = MessageDigest.getInstance("MD5")
@@ -108,7 +121,7 @@ public class PySpider {
         } catch (java.util.concurrent.ExecutionException e) {
             Throwable cause = e.getCause();
             String msg = cause == null ? e.getMessage() : cause.getMessage();
-            throw new Exception(msg == null ? "py 源执行出错" : msg);
+            throw new Exception(shortPyError(msg));
         }
     }
 }

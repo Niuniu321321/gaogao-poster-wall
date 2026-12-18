@@ -67,6 +67,9 @@ chaquopy {
             install "requests==2.32.3"
             install "pycryptodome==3.20.0"
             install "beautifulsoup4==4.12.3"
+            install "lxml==5.3.0"
+            install "pyquery==2.1.0"
+            install "cryptography==42.0.8"
         }
     }
     sourceSets {

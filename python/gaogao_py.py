@@ -100,5 +100,14 @@ def ping():
     import Crypto
     import requests
     import bs4
-    return "python-ok requests=" + requests.__version__ \
-        + " crypto=" + Crypto.__version__ + " bs4=" + bs4.__version__
+    import lxml.etree
+    import pyquery
+    out = "python-ok requests=" + requests.__version__ \
+        + " crypto=" + Crypto.__version__ + " bs4=" + bs4.__version__ \
+        + " lxml=" + lxml.etree.__version__
+    try:
+        import cryptography
+        out += " cryptography=" + cryptography.__version__
+    except Exception as e:
+        out += " cryptography=MISSING(" + str(e) + ")"
+    return out

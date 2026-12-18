@@ -1,6 +1,7 @@
 import com.niu.posterwall.Core;
 import com.niu.posterwall.Online;
 import com.niu.posterwall.PlayProxy;
+import com.niu.posterwall.PySpider;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -776,6 +777,52 @@ public class TestCore {
         check(singles.size() == 2 && singles.get(0).isPy() && singles.get(0).supported()
                 && singles.get(1).name.equals("hongguo"), "single py parse");
         check(Online.parseSinglePy("bad").isEmpty(), "single py bad json empty");
+        // ---- py compat batch v0.6.3 ----
+        java.util.Map<String, String> base = new java.util.LinkedHashMap<>();
+        base.put("User-Agent", "default"); base.put("Referer", "http://d/");
+        java.util.Map<String, String> over = new java.util.LinkedHashMap<>();
+        over.put("user-agent", "Lavf/57.83.100"); over.put("Cookie", "a=1");
+        java.util.Map<String, String> merged = Online.mergeHeaders(base, over);
+        check(merged.size() == 3 && "Lavf/57.83.100".equals(merged.get("user-agent"))
+                && !merged.containsKey("User-Agent"), "header merge source wins case-insensitive");
+        Online.PlayResult pr2 = Online.parsePlayResult(
+                "{\"url\":\"http://x/a.m3u8\",\"header\":{\"user-agent\":\"Lavf\",\"Referer\":\"http://r/\"}}");
+        check("Lavf".equals(pr2.header.get("user-agent"))
+                && "http://r/".equals(pr2.header.get("Referer")), "play header lowercase kept");
+        check(PySpider.shortPyError("Traceback...\n  File x\nModuleNotFoundError: No module named 'lxml'")
+                .equals("ModuleNotFoundError: No module named 'lxml'"), "py error last line full");
+        check(PySpider.shortPyError(null).contains("出错"), "py error null fallback");
+        // ---- parses v0.6.3 ----
+        String cfgP = "{\"sites\":[],\"parses\":["
+                + "{\"name\":\"聚合\",\"type\":3,\"url\":\"Demo\"},"
+                + "{\"name\":\"json解析\",\"type\":1,\"url\":\"https://jx.example.com/api?url=\"},"
+                + "{\"name\":\"web解析\",\"type\":\"0\",\"url\":\"https://jx.example.com/?url=\","
+                + "\"ext\":{\"flag\":[\"qq\",\"腾讯\"],\"header\":{\"user-agent\":\"UA2\"}}},"
+                + "{\"name\":\"通用\",\"type\":0,\"url\":\"https://jx2.example.com/play\"}]}";
+        List<Online.Parse> parses = Online.parseParses(cfgP);
+        check(parses.size() == 3, "parses type3 aggregate skipped");
+        check(parses.get(0).type == 1 && parses.get(1).type == 0, "parses string type parsed");
+        List<Online.Parse> candQq = Online.parseCandidates(parses, "腾讯视频");
+        check(candQq.size() == 3 && candQq.get(0).name.equals("web解析"),
+                "parse candidates flag match first");
+        List<Online.Parse> candOther = Online.parseCandidates(parses, "瓜子影视");
+        check(candOther.size() == 2, "parse candidates flag-restricted skipped");
+        check(Online.parseRequestUrl(parses.get(0), "https://v.qq.com/x?a=1")
+                .equals("https://jx.example.com/api?url=https%3A%2F%2Fv.qq.com%2Fx%3Fa%3D1"),
+                "parse request url encoded");
+        check(Online.parseRequestUrl(parses.get(2), "https://a/b")
+                .startsWith("https://jx2.example.com/play?url="), "parse request joins query");
+        Online.PlayResult pp = Online.parseParseResponse(
+                "{\"code\":200,\"url\":\"https://cdn.example.com/a.m3u8\","
+                + "\"header\":{\"Referer\":\"https://r/\"}}");
+        check(pp.url.endsWith(".m3u8") && "https://r/".equals(pp.header.get("Referer")),
+                "parse response url+header");
+        check(Online.parseParseResponse("{\"data\":{\"url\":\"https://c/b.mp4\"}}")
+                .url.endsWith(".mp4"), "parse response nested data");
+        check(Online.parseParseResponse("https://c/c.m3u8").url.endsWith(".m3u8"),
+                "parse response plain url");
+        check(Online.parseParseResponse("{\"code\":404}").url.isEmpty(),
+                "parse response empty on failure");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

@@ -263,6 +263,27 @@ public class Online {
     public static String playUrl(Site s, String flag, String playId) {
         return joinQuery(s.api, "flag=" + enc(flag) + "&play=" + enc(playId));
     }
+    /** Merge headers case-insensitively; later maps win. Source
+     *  headers like "user-agent" must replace our default
+     *  "User-Agent", not sit beside it (proxy would send both,
+     *  order undefined, CDN may see the wrong one). */
+    public static Map<String, String> mergeHeaders(
+            Map<String, String> base, Map<String, String> over) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map<String, String> m : new Map[]{base, over}) {
+            if (m == null) continue;
+            for (Map.Entry<String, String> e : m.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                String key = e.getKey().trim();
+                String dup = null;
+                for (String k : out.keySet())
+                    if (k.equalsIgnoreCase(key)) { dup = k; break; }
+                if (dup != null) out.remove(dup);
+                out.put(key, e.getValue());
+            }
+        }
+        return out;
+    }
     public static class PlayResult {
         public String url = "";
         public int parse = 0;
@@ -276,16 +297,18 @@ public class Online {
         r.parse = num(root, "parse", 0);
         Object h = root.get("header");
         Map<String, Object> hm = asMap(h);
+        Map<String, String> raw = new LinkedHashMap<>();
         if (hm != null) {
             for (Map.Entry<String, Object> e : hm.entrySet())
-                if (e.getValue() != null) r.header.put(e.getKey(), String.valueOf(e.getValue()));
+                if (e.getValue() != null) raw.put(e.getKey(), String.valueOf(e.getValue()));
         } else if (h instanceof String) {
             for (String part : ((String) h).split("[\r\n]+")) {
                 int i = part.indexOf(':');
-                if (i > 0) r.header.put(part.substring(0, i).trim(),
+                if (i > 0) raw.put(part.substring(0, i).trim(),
                         part.substring(i + 1).trim());
             }
         }
+        r.header = mergeHeaders(null, raw);
         return r;
     }
 
@@ -473,6 +496,101 @@ public class Online {
         return out;
     }
 
+    // ---------- TVBox parses (user config supplied, none built in) ----------
+    public static class Parse {
+        public String name = "", url = "";
+        public int type = -1; // 0 = web page to sniff, 1 = JSON API, 3 = aggregate (skip)
+        public List<String> flags = new ArrayList<>();
+        public Map<String, String> header = new LinkedHashMap<>();
+    }
+    public static List<Parse> parseParses(String json) {
+        List<Parse> out = new ArrayList<>();
+        Map<String, Object> root = asMap(parseJson(json));
+        if (root == null) return out;
+        List<Object> arr = asList(root.get("parses"));
+        if (arr == null) return out;
+        for (Object o : arr) {
+            Map<String, Object> m = asMap(o);
+            if (m == null) continue;
+            Parse p = new Parse();
+            p.name = str(m, "name");
+            p.url = str(m, "url");
+            Object t = m.get("type");
+            p.type = t instanceof Number ? ((Number) t).intValue()
+                    : num(m, "type", -1);
+            Map<String, Object> ext = asMap(m.get("ext"));
+            if (ext != null) {
+                List<Object> fl = asList(ext.get("flag"));
+                if (fl != null) for (Object f : fl)
+                    if (f != null) p.flags.add(String.valueOf(f));
+                Map<String, Object> hm = asMap(ext.get("header"));
+                if (hm != null) {
+                    Map<String, String> raw = new LinkedHashMap<>();
+                    for (Map.Entry<String, Object> e : hm.entrySet())
+                        if (e.getValue() != null)
+                            raw.put(e.getKey(), String.valueOf(e.getValue()));
+                    p.header = mergeHeaders(null, raw);
+                }
+            }
+            if ((p.type == 0 || p.type == 1) && p.url.startsWith("http"))
+                out.add(p);
+        }
+        return out;
+    }
+    /** Parses usable for a line flag: flag-matching first, then
+     *  flagless ones. Non-matching flag-restricted parses skipped. */
+    public static List<Parse> parseCandidates(List<Parse> parses, String flag) {
+        List<Parse> match = new ArrayList<>(), any = new ArrayList<>();
+        if (parses == null) return match;
+        String f = flag == null ? "" : flag.toLowerCase(Locale.US);
+        for (Parse p : parses) {
+            if (p.flags.isEmpty()) { any.add(p); continue; }
+            for (String pf : p.flags) {
+                String k = pf.toLowerCase(Locale.US);
+                if (!k.isEmpty() && (f.contains(k) || k.contains(f))) {
+                    match.add(p); break;
+                }
+            }
+        }
+        match.addAll(any);
+        return match;
+    }
+    public static String parseRequestUrl(Parse p, String playUrl) {
+        String u = p.url;
+        if (u.endsWith("=") || u.contains("url=")) return u + enc(playUrl);
+        return joinQuery(u, "url=" + enc(playUrl));
+    }
+    /** JSON parse-API response -> direct url + headers (or empty url). */
+    public static PlayResult parseParseResponse(String json) {
+        PlayResult r = new PlayResult();
+        if (json == null) return r;
+        String t = json.trim();
+        if (t.startsWith("http") && !t.contains(" ") && !t.contains("\n")) {
+            r.url = t; return r;
+        }
+        Map<String, Object> root = asMap(parseJson(t));
+        if (root == null) return r;
+        r.url = firstUrl(root);
+        Map<String, Object> data = asMap(root.get("data"));
+        if (r.url.isEmpty() && data != null) r.url = firstUrl(data);
+        Object h = root.get("header");
+        if (h == null && data != null) h = data.get("header");
+        Map<String, Object> hm = asMap(h);
+        if (hm != null) {
+            Map<String, String> raw = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : hm.entrySet())
+                if (e.getValue() != null) raw.put(e.getKey(), String.valueOf(e.getValue()));
+            r.header = mergeHeaders(null, raw);
+        }
+        return r;
+    }
+    private static String firstUrl(Map<String, Object> m) {
+        for (String k : new String[]{"url", "playUrl", "play_url", "video", "link"}) {
+            String v = str(m, k);
+            if (v.startsWith("http")) return v;
+        }
+        return "";
+    }
     public static boolean isDirectPlayable(String url) {
         if (url == null) return false;
         String u = url.toLowerCase(Locale.US);

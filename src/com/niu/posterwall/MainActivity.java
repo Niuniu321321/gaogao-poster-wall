@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.6.2";
+    static final String APP_VERSION = "0.6.3";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -131,6 +131,7 @@ public class MainActivity extends Activity {
     int curTab = 0;
     // Online sources (v0.5.0): TVBox type0/1 + user service entry points.
     List<Online.Site> onlineSites = new ArrayList<>();
+    List<Online.Parse> onlineParses = new ArrayList<>();
     Online.Site onlineSite;
     String onlineCatId = "", onlineKeyword = "";
     int onlinePage = 1, onlinePageCount = 1;
@@ -7285,7 +7286,8 @@ public class MainActivity extends Activity {
                     java.net.URL pu = new java.net.URL(it.videoUrl);
                     headers.put("Referer", pu.getProtocol() + "://" + pu.getHost() + "/");
                 } catch (Exception ignored) {}
-                if (onlinePlayHeaders != null) headers.putAll(onlinePlayHeaders);
+                if (onlinePlayHeaders != null)
+                    headers = Online.mergeHeaders(headers, onlinePlayHeaders);
                 // MediaPlayer drops custom headers on HLS segment requests
                 // and header-checking CDNs 403; route through local proxy
                 // so playlist + segments all carry the source's headers.
@@ -7384,7 +7386,7 @@ public class MainActivity extends Activity {
         String host = PlayProxy.lastHost == null ? "" : PlayProxy.lastHost;
         int st = PlayProxy.lastStatus;
         if (st == 403) return "播放服务器拒绝了请求（403" + (host.isEmpty() ? "" : " · " + host)
-                + "）：源给的播放头可能不对，或链接已过期/限地区。换一集或换个源试，或点「用其他播放器打开」。";
+                + "）：已带源给的播放头仍被拒，多半是服务器限地区/IP 或校验播放器指纹，链接也可能已过期。换一集、换条线路或换个源试，或点「用其他播放器打开」。";
         if (st == 404) return "播放地址不存在（404" + (host.isEmpty() ? "" : " · " + host)
                 + "）：链接可能已过期，返回详情重新点一集。";
         if (st >= 400) return "播放服务器返回 HTTP " + st
@@ -7708,9 +7710,11 @@ public class MainActivity extends Activity {
                 try {
                     String json = httpGetText(url);
                     List<Online.Site> sites = Online.parseTvBoxConfig(json);
+                    List<Online.Parse> parses = Online.parseParses(json);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
                         onlineSites = sites;
+                        onlineParses = parses;
                         if (sites.isEmpty()) cfgStatus.setText("没解析出源：配置可能不是明文 JSON"
                                 + "（加密/压缩配置暂不支持）");
                         else showOnline();
@@ -7846,9 +7850,11 @@ public class MainActivity extends Activity {
                 try {
                     String body = httpGetText(cfgUrl);
                     List<Online.Site> sites = Online.parseTvBoxConfig(body);
+                    List<Online.Parse> parses = Online.parseParses(body);
                     ui.post(() -> {
                         if (!sites.isEmpty()) {
                             onlineSites = sites;
+                            onlineParses = parses;
                             toast("服务返回 " + sites.size() + " 个源");
                             showOnline();
                         } else svcStatus.setText("服务通了，但返回不是 TVBox 配置格式，"
@@ -7894,10 +7900,19 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
-                    toast(s.type == 4
-                            ? "连不上服务源（" + e.getMessage() + "）：先开 drpy-node 再试"
-                            : s.isPy() ? "py 源加载失败：" + e.getMessage()
-                            : "加载失败：" + e.getMessage());
+                    if (s.isPy()) {
+                        // Toast truncates long errors (module name lost);
+                        // dialog shows the full message.
+                        new AlertDialog.Builder(this)
+                                .setTitle("py 源加载失败")
+                                .setMessage(String.valueOf(e.getMessage()))
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    } else {
+                        toast(s.type == 4
+                                ? "连不上服务源（" + e.getMessage() + "）：先开 drpy-node 再试"
+                                : "加载失败：" + e.getMessage());
+                    }
                     showOnlineSite(new Online.Page());
                 });
             }
@@ -8183,13 +8198,7 @@ public class MainActivity extends Activity {
                     ui.post(() -> {
                         if (gen != onlineGen) return;
                         if (r.url.isEmpty()) { toast("py 源没给出播放地址"); return; }
-                        if (!Online.isDirectPlayable(r.url)) {
-                            toast("py 源返回的不是直链（需解析），暂播不了"); return;
-                        }
-                        onlinePlayHeaders = r.header;
-                        Online.Episode real = new Online.Episode();
-                        real.name = ep.name; real.url = r.url;
-                        playOnlineDirect(s, vod, line, real);
+                        resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
                     ui.post(() -> { if (gen == onlineGen)
@@ -8208,13 +8217,7 @@ public class MainActivity extends Activity {
                     ui.post(() -> {
                         if (gen != onlineGen) return;
                         if (r.url.isEmpty()) { toast("服务没给出播放地址"); return; }
-                        if (!Online.isDirectPlayable(r.url)) {
-                            toast("服务返回的不是直链（需解析），暂播不了"); return;
-                        }
-                        onlinePlayHeaders = r.header;
-                        Online.Episode real = new Online.Episode();
-                        real.name = ep.name; real.url = r.url;
-                        playOnlineDirect(s, vod, line, real);
+                        resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
                     ui.post(() -> { if (gen == onlineGen)
@@ -8224,11 +8227,127 @@ public class MainActivity extends Activity {
             return;
         }
         if (!Online.isDirectPlayable(ep.url)) {
-            toast("这个地址不是直链（需解析），暂播不了：" + ep.url);
+            Online.PlayResult r = new Online.PlayResult();
+            r.url = ep.url; r.parse = 1;
+            resolveAndPlay(s, vod, line, ep, r);
             return;
         }
         onlinePlayHeaders = null;
         playOnlineDirect(s, vod, line, ep);
+    }
+    /** Direct url plays now; otherwise walk the user config's parses
+     *  (type1 JSON API, type0 web sniff), then sniff the page itself.
+     *  No parse service is built in. */
+    void resolveAndPlay(Online.Site s, Online.Vod vod, Online.Line line,
+                        Online.Episode ep, Online.PlayResult r) {
+        if (Online.isDirectPlayable(r.url)) {
+            onlinePlayHeaders = r.header;
+            Online.Episode real = new Online.Episode();
+            real.name = ep.name; real.url = r.url;
+            playOnlineDirect(s, vod, line, real);
+            return;
+        }
+        List<Online.Parse> cands = Online.parseCandidates(onlineParses, line.name);
+        toast(cands.isEmpty() ? "正在嗅探播放地址…"
+                : "正在解析播放地址（" + cands.size() + " 个解析接口）…");
+        tryParse(s, vod, line, ep, r.url, cands, 0, ++onlineGen);
+    }
+    void tryParse(Online.Site s, Online.Vod vod, Online.Line line,
+                  Online.Episode ep, String pageUrl,
+                  List<Online.Parse> cands, int idx, int gen) {
+        if (gen != onlineGen) return;
+        if (idx >= cands.size()) {
+            // Last resort: sniff the original page.
+            if (pageUrl.startsWith("http")) {
+                sniffUrl(pageUrl, null, gen, found -> {
+                    if (gen != onlineGen) return;
+                    if (found != null) {
+                        onlinePlayHeaders = null;
+                        Online.Episode real = new Online.Episode();
+                        real.name = ep.name; real.url = found;
+                        playOnlineDirect(s, vod, line, real);
+                    } else toast("解析失败：配置里的解析接口和页面嗅探都没拿到直链，"
+                            + "换条线路或换个源试");
+                });
+            } else toast("解析失败：没拿到直链，换条线路或换个源试");
+            return;
+        }
+        Online.Parse p = cands.get(idx);
+        String req = Online.parseRequestUrl(p, pageUrl);
+        if (p.type == 1) {
+            pool.execute(() -> {
+                Online.PlayResult pr = null;
+                try { pr = Online.parseParseResponse(httpGetText(req)); }
+                catch (Exception ignored) {}
+                final Online.PlayResult fr = pr;
+                ui.post(() -> {
+                    if (gen != onlineGen) return;
+                    if (fr != null && Online.isDirectPlayable(fr.url)) {
+                        onlinePlayHeaders = Online.mergeHeaders(p.header, fr.header);
+                        Online.Episode real = new Online.Episode();
+                        real.name = ep.name; real.url = fr.url;
+                        playOnlineDirect(s, vod, line, real);
+                    } else tryParse(s, vod, line, ep, pageUrl, cands, idx + 1, gen);
+                });
+            });
+        } else { // type 0: load parse page in WebView and sniff media
+            sniffUrl(req, p.header, gen, found -> {
+                if (gen != onlineGen) return;
+                if (found != null) {
+                    onlinePlayHeaders = p.header.isEmpty() ? null : p.header;
+                    Online.Episode real = new Online.Episode();
+                    real.name = ep.name; real.url = found;
+                    playOnlineDirect(s, vod, line, real);
+                } else tryParse(s, vod, line, ep, pageUrl, cands, idx + 1, gen);
+            });
+        }
+    }
+    interface SniffCb { void done(String url); }
+    /** Load a page in a hidden WebView, report first m3u8/mp4 request
+     *  (or <video> src). 20s timeout -> null. */
+    void sniffUrl(String pageUrl, Map<String, String> hdrs, int gen, SniffCb cb) {
+        android.webkit.WebView wv = new android.webkit.WebView(this);
+        final boolean[] done = {false};
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable finish = () -> {};
+        final Runnable[] timeoutRef = new Runnable[1];
+        java.util.function.Consumer<String> complete = url -> {
+            if (done[0]) return;
+            done[0] = true;
+            if (timeoutRef[0] != null) h.removeCallbacks(timeoutRef[0]);
+            try { wv.stopLoading(); wv.destroy(); } catch (Exception ignored) {}
+            cb.done(url);
+        };
+        timeoutRef[0] = () -> complete.accept(null);
+        h.postDelayed(timeoutRef[0], 20000);
+        wv.getSettings().setJavaScriptEnabled(true);
+        wv.getSettings().setDomStorageEnabled(true);
+        wv.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        String ua = hdrs == null ? null : hdrs.get("user-agent");
+        if (ua == null && hdrs != null) ua = hdrs.get("User-Agent");
+        if (ua != null) wv.getSettings().setUserAgentString(ua);
+        wv.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    android.webkit.WebView view, android.webkit.WebResourceRequest req) {
+                String u = req.getUrl() == null ? "" : req.getUrl().toString();
+                if (Online.isDirectPlayable(u) && !u.contains("favicon"))
+                    h.post(() -> complete.accept(u));
+                return null;
+            }
+            @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                view.evaluateJavascript(
+                        "(function(){var v=document.querySelector('video');"
+                        + "return v?(v.currentSrc||v.src||''):'';})()",
+                        val -> {
+                            String u = val == null ? "" : val.replace("\"", "").trim();
+                            if (Online.isDirectPlayable(u)) complete.accept(u);
+                        });
+            }
+        });
+        Map<String, String> extra = new HashMap<>();
+        if (hdrs != null) for (Map.Entry<String, String> e : hdrs.entrySet())
+            if (!e.getKey().equalsIgnoreCase("user-agent")) extra.put(e.getKey(), e.getValue());
+        wv.loadUrl(pageUrl, extra);
     }
     void playOnlineDirect(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
         Core.Item it = new Core.Item();
