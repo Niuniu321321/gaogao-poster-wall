@@ -1,0 +1,7267 @@
+package com.niu.posterwall;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
+import android.view.ViewOutlineProvider;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Shader;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.TrafficStats;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.Base64;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.OrientationEventListener;
+import android.graphics.SurfaceTexture;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.AbsListView;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.HorizontalScrollView;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+    // ---- Design tokens (v0.2.8 polish): one palette / type scale / radius set ----
+    // Colors
+    static final int BG = 0xFF0C1016, CARD = 0xFF171F2A, CARD2 = 0xFF1F2A38,
+            TXT = 0xFFF4F7FA, SUB = 0xFF9DB0C0, FAINT = 0xFF71859A,
+            ACC = 0xFF4DA3FF, ACC_DARK = 0xFF2B6FE0, STAR = 0xFFFF9F43, ACC2 = STAR,
+            OK = 0xFF5BD97A, ERR = 0xFFFF8A8A, ERR_BG = 0xCC3A1414, ERR_TXT = 0xFFFFC9C9,
+            LINE = 0xFF2C3A4C, FIELD = 0xFF101823, NAV_BG = 0xFF111927, NAV_SEL = 0xFF1D2C42,
+            BANNER1 = 0xFF24365A, BANNER2 = 0xFF16263F, BANNER3 = 0xFF0E1B2E, ON_BANNER = 0xFFB9CBE0,
+            CARD_LINE = 0xFF26364A, ACC_LINE = 0xFF7DBBFF, NEW_BG = 0xFFE64545,
+            DOT_OFF = 0xFF54687C, OVERLAY = 0xB31F2A38, PANEL_BG = 0xE61A2432,
+            BADGE_BG = 0xCC0C1016, PLAYER_SUB = 0xFFD8E4EE,
+            PRESS = 0xFF2A3A4E, DISABLED_BG = 0xFF141C26, PRIMARY_DISABLED = 0xFF1A2A3D,
+            TIP_TXT = 0x669DB0C0;
+    // Type scale (sp): page title / secondary title / section / body / small / caption / button
+    static final int T_TITLE = 24, T_TITLE2 = 20, T_SECTION = 17, T_BODY = 14,
+            T_SMALL = 13, T_CAPTION = 12, T_BTN = 14, T_ICON = 19, T_NAV = 11, T_TIP = 10;
+    // Radii (dp): card & panel / button & field & poster / pill
+    static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
+    // Spacing (dp): page margin / card padding / standard button height
+    static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
+    static final String APP_VERSION = "0.4.15";
+    static final String UPDATE_API =
+            "https://api.github.com/repos/Niuniu321321/gaoda-poster-wall/releases/latest";
+    static final String UPDATE_PAGE =
+            "https://github.com/Niuniu321321/gaoda-poster-wall/releases/latest";
+    // In-app update state (v0.4.15), kept across settings-page rebuilds.
+    boolean updateBusy = false;
+    String updateStatus = "";
+    Core.ReleaseInfo pendingRelease = null;
+    TextView updateStatusTv;
+    int curTab = 0;
+    int srcExpanded = -1; // which source card is expanded (-1 = all folded)
+    Map<String, String> srcTestMsg = new HashMap<>();
+    Map<String, Integer> srcTestColor = new HashMap<>();
+    SharedPreferences prefs;
+    List<Core.Item> items = new ArrayList<>();
+    List<Core.Item> shown = new ArrayList<>();
+    String curCategory = "全部", curQuery = "";
+    String filterGenre = "", filterActor = ""; // detail chip filters
+    int sortMode = 0; // 0 最近添加 1 片名 2 年份 (persisted)
+    boolean demoMode = false, scanning = false;
+    String scanStatus = ""; long lastIndexSaveAt = 0;
+    ExecutorService pool = Executors.newFixedThreadPool(4);
+    ExecutorService indexPool = Executors.newSingleThreadExecutor();
+    boolean activityResumed = false;
+    // .nfo backfill manager (v0.4.9): bounded, pausable, batch-merged.
+    final java.util.ArrayDeque<Core.Item> nfoBackfillQueue = new java.util.ArrayDeque<>();
+    final java.util.Set<String> nfoBackfillQueued = new java.util.HashSet<>();
+    final List<Core.Item> nfoBatchResults = new ArrayList<>();
+    int nfoBackfillTotal = 0, nfoBackfillDone = 0, nfoBackfillFailed = 0;
+    int nfoBackfillActive = 0;
+    boolean nfoBackfillPaused = false, nfoWorkersStarted = false;
+    long nfoBatchSince = 0, nfoNextStartAt = 0, nfoLastUiAt = 0;
+    TextView nfoCardTv; Button nfoCardBtn;
+    // Failed directories kept for targeted retry (persisted JSON).
+    List<Core.FailedDir> failedDirsCache;
+    TextView failedCardTv;
+    ExecutorService checkpointPool = Executors.newSingleThreadExecutor();
+    final Object checkpointFileLock = new Object(), checkpointStateLock = new Object();
+    int checkpointGeneration = 0, lastCheckpointWrittenSeq = 0;
+    Core.ScanCheckpoint checkpointCache;
+    String checkpointInvalidReason = "";
+    long checkpointCacheStamp = Long.MIN_VALUE;
+    boolean checkpointCacheLoaded = false;
+    ScanJob activeScanJob;
+    ExecutorService posterPool = Executors.newFixedThreadPool(5); // poster loads: 5-way + start-stagger (115 friendly)
+    java.util.Set<String> newUrls = new java.util.HashSet<>(); // last scan's new arrivals
+    Handler ui = new Handler(Looper.getMainLooper());
+    // Bounded poster memory: the old unbounded map could retain hundreds
+    // of 360x540 bitmaps in a 2000-film library and push the process into
+    // GC/OOM black-screen territory while scanning.
+    final LruCache<String, Bitmap> memCache = new LruCache<String, Bitmap>(
+            (int) Math.min(48L * 1024 * 1024,
+                    Math.max(16L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8))) {
+        @Override protected int sizeOf(String key, Bitmap value) {
+            return value == null ? 1 : Math.max(1, value.getByteCount());
+        }
+    };
+    // Poster pipeline: in-flight dedup (same poster bound by row+grid+detail
+    // shares ONE download), failure timestamps (no hammering), a registry of
+    // bound poster views for scroll-stop refill + gentle background prefetch.
+    static class PosterReq {
+        Core.Item item; int maxW; boolean plainFace; String key; int state; // 0 pending 1 loading 2 done 3 failed
+        int aspectWidth; // >0: detail poster, resize height to bitmap aspect
+        PosterReq(Core.Item i, int w, boolean pf, String k) { item = i; maxW = w; plainFace = pf; key = k; }
+    }
+    final Map<String, List<ImageView>> posterWaiters = new HashMap<>();
+    final Map<String, Long> posterFailAt = new HashMap<>();
+    final Map<ImageView, PosterReq> posterViews =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    final Map<String, Bitmap> placeholderCache = new HashMap<>();
+    long lastPosterNetAt = 0;
+    final Runnable refillPosters = this::refillVisiblePosters;
+    final Runnable searchRefreshRunnable = () -> { if (homeVisible()) refresh(); };
+    void scheduleRefill(long delayMs) {
+        ui.removeCallbacks(refillPosters);
+        ui.postDelayed(refillPosters, delayMs);
+    }
+    GridView grid; BaseAdapter adapter; TextView statusTv, countTv, emptyTv;
+    // Home first-screen fit (v0.4.1): measured after layout, see fitHomeFirstScreen.
+    int gridPosterDeltaPx = 0, hPosterHDp = 114, homeFitToken = 0;
+    boolean homeBuilding = false;
+    final List<ImageView> homeHPosterIvs = new ArrayList<>();
+    View[] homeSpacers; View homeBanner, homeAllHeader;
+    ScrollView homeSv; LinearLayout homePage;
+    // Windowed poster grid (v0.4.8): only GRID_WINDOW cards are bound at
+    // a time; spacers above/below preserve the full scroll height.
+    int gridWindowStart = 0, gridRowPitchPx = 0;
+    View gridTopSpacer, gridBottomSpacer;
+    Button scanBtn; // home banner scan/stop toggle
+    MediaPlayer player; TextureView surfaceView; Surface playSurface; SurfaceTexture playST;
+    Core.Item playing; boolean playerReady = false;
+    int lastRequestedOrient = -1; long lastOrientTapAt = 0, lastRotateTapAt = 0;
+    final Core.OrientMachine orient = new Core.OrientMachine();
+    OrientationEventListener orientListener;
+    boolean inPlayer = false, fillMode = false, wasPlaying = false;
+    int videoW = 0, videoH = 0; long lastTapAt = 0;
+    View controls; SeekBar seekBar; TextView timeTv; Button playBtn, fillBtn, speedBtn, rotateBtn;
+    Button fillTopBtn, nextBtn, volBtn, orientBtn; SeekBar volBar; TextView volPctTv, durTimeTv;
+    TextView clockTv, netTv, battTv, subtitleTv, tipTv;
+    View bottomBox; Button epBtn, lineBtn;
+    List<Core.Cue> cues = new ArrayList<>();
+    boolean subtitleOn = true; String subtitleState = "";
+    long sleepAtMs = 0; boolean sleepAtEnd = false; long lastRxBytes = -1, lastRxAt = 0, lastStatusAt = 0;
+    View discCol, discWrap, panelView; LinearLayout panelBox;
+    ObjectAnimator discAnim; boolean discPortrait = false, volSeeking = false;
+    boolean playbackStarted = false; // disc only during initial waiting
+    AudioManager audioMgr; int prevVol = -1;
+    int rotateDeg = 0; // picture rotation 0/90/180/270
+    View loadingBox; TextView loadTv; Button retryBtn, externalBtn; ProgressBar loadSpin;
+    Map<String, String> badgeByUrl = new HashMap<>(); // merged-card badge per representative
+    java.util.Set<String> newGroupUrls = new java.util.HashSet<>(); // rep urls whose group has a new file
+    Map<Core.Item, String> resolvedKeys; long resolvedFingerprint;
+    Map<String, List<Core.Item>> groupsByKey;
+    // Coalesced scan-live UI publication (latest snapshot wins).
+    List<Core.Item> pendingLiveSnapshot; String pendingLiveStatus = "";
+    long lastLivePublishAt = 0, lastStatusUiAt = 0; String pendingStatusText = "";
+    final Runnable livePublishRunnable = () -> {
+        List<Core.Item> snap = pendingLiveSnapshot;
+        String status = pendingLiveStatus;
+        pendingLiveSnapshot = null; pendingLiveStatus = "";
+        if (snap != null && scanning && !demoMode) applyLive(snap, status);
+    };
+    final Runnable statusPublishRunnable = () -> {
+        if (scanning && !demoMode && homeVisible() && !pendingStatusText.isEmpty()) {
+            lastStatusUiAt = System.currentTimeMillis();
+            setStatus(pendingStatusText);
+        }
+        pendingStatusText = "";
+    };
+    long lastPosterRefillAt = 0;
+    long loadStartedAt = 0, playResumeMs = 0; int bufferPct = -1; boolean bufferingNow = false;
+    int speedIdx = 2; boolean longPressSpeed = false;
+    boolean skipTempOff = false, outroTriggered = false; // per-playback skip state
+    boolean locked = false; long backgroundAt = 0; // privacy lock
+    boolean controlsVisible = true, seeking = false;
+    final Core.ControlsMachine ctrl = new Core.ControlsMachine();
+    final Runnable tick = new Runnable() {
+        public void run() {
+            ui.removeCallbacks(this); // singleton: drop any duplicate pending tick
+            if (!inPlayer) return;
+            updateProgress();
+            updateSubtitle();
+            checkOutroSkip();
+            checkSleep();
+            syncDisc();
+            // Control-layer timer follows playback state transitions
+            // (buffering start/end, pause/resume) even when no button
+            // was tapped: resident while not playing, re-armed after.
+            refreshControlsTimer();
+            if (controlsVisible && System.currentTimeMillis() - lastStatusAt >= 1000)
+                updateStatusBar();
+            ui.postDelayed(this, 500);
+        }
+    };
+    // Coalesced fitSurface: rotation fires config/size/focus callbacks in a
+    // burst; collapse them into one layout pass instead of stacking posts.
+    final Runnable fitLater = () -> fitSurface(videoW, videoH);
+    void postFit() {
+        ui.removeCallbacks(fitLater);
+        ui.postDelayed(fitLater, 60);
+    }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        sortMode = prefs.getInt("sortMode", 0);
+        newUrls = new java.util.HashSet<>(prefs.getStringSet("newUrls", new java.util.HashSet<>()));
+        loadIndex();
+        if (ScanService.running) { scanning = true; scanStatus = ScanService.statusText; }
+        if (pinEnabled()) { locked = true; showLockScreen(); }
+        else showHome();
+        // Resume unfinished .nfo backfill (process killed / updated):
+        // unchecked items are re-derived from the index, paced gently.
+        ui.postDelayed(() -> {
+            if (!demoMode && !scanning) enqueueNfoBackfill(uncheckedNfoItems());
+        }, 3000);
+    }
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        if (inPlayer) {
+            // Only re-hide bars + relayout. Do NOT re-request orientation
+            // here: config change -> enterFullscreen -> applyOrient ->
+            // setRequestedOrientation(SENSOR_*) could flip-flop against
+            // the physical grip and look like a freeze on rotation.
+            hideSystemBars();
+            boolean port = c.orientation == Configuration.ORIENTATION_PORTRAIT;
+            applyPlayerRow(port);
+            syncOrientUi();
+            // Re-assert the layer after rotation relayout: top/bottom
+            // boxes re-pin to the new edges, visibility per machine.
+            applyControlsVisibility();
+            refreshControlsTimer();
+            if (port == orient.portrait)
+                ui.removeCallbacksAndMessages("orientwatch");
+            postFit();
+        }
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && inPlayer) hideSystemBars();
+    }
+    boolean actualPortrait() {
+        return getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+    }
+    void syncOrientUi() {
+        if (rotateBtn != null) {
+            rotateBtn.setText(rotateDeg == 0 ? "⟳旋转" : "⟳" + rotateDeg + "°");
+            rotateBtn.setTextSize(T_SMALL);
+            rotateBtn.setEnabled(true);
+        }
+        if (orientBtn != null) {
+            orientBtn.setText(orient.label());
+            orientBtn.setEnabled(true);
+        }
+    }
+    void applyOrient() { applyOrient(false); }
+    void applyOrient(boolean force) {
+        // Fixed orientation, NOT sensor: with SENSOR_LANDSCAPE while the
+        // phone is still gripped portrait, the system can bounce between
+        // landscape/reverse-landscape and look like a freeze. Physical
+        // rotation is handled by the OrientMachine grip follower, which
+        // only issues a fixed request after a sustained, armed flip.
+        // v0.4.13: never dedupe a manual tap away, and never dedupe
+        // while the real screen disagrees with the target -- that is
+        // how "竖屏想返回横屏" silently did nothing when an earlier
+        // request had been ignored/delayed by the system.
+        int want = orient.portrait
+                ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        if (force || want != lastRequestedOrient
+                || actualPortrait() != orient.portrait) {
+            lastRequestedOrient = want;
+            setRequestedOrientation(want);
+        }
+        syncOrientUi();
+        // Watchdog: if the screen still has not turned after 800ms,
+        // force the request once more (bypassing any dedupe).
+        ui.removeCallbacksAndMessages("orientwatch");
+        if (inPlayer && actualPortrait() != orient.portrait) {
+            ui.postDelayed(() -> {
+                if (inPlayer && orient.retryDue(actualPortrait(),
+                        System.currentTimeMillis())) {
+                    lastRequestedOrient = orient.portrait
+                            ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+                    setRequestedOrientation(lastRequestedOrient);
+                    syncOrientUi();
+                    postFit();
+                }
+            }, "orientwatch", 800);
+        }
+        postFit();
+    }
+    // Light debounce only (350ms, per-button): the old 600ms shared
+    // lock also DISABLED both buttons, so a normal tap right after a
+    // rotate tap -- or while the re-enable callback had been removed
+    // -- looked like the 横屏 button was dead. Buttons are never
+    // disabled now; syncOrientUi() re-enables defensively.
+    boolean orientTapAllowed() {
+        long now = System.currentTimeMillis();
+        if (now - lastOrientTapAt < 350) return false;
+        lastOrientTapAt = now;
+        return true;
+    }
+    boolean rotateTapAllowed() {
+        long now = System.currentTimeMillis();
+        if (now - lastRotateTapAt < 350) return false;
+        lastRotateTapAt = now;
+        return true;
+    }
+    // Auto: portrait video -> portrait, landscape video -> landscape,
+    // until any manual tap (machine enforces manual-wins).
+    void autoOrient(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        boolean swap = rotateDeg % 180 != 0;
+        boolean want = swap ? w > h : h > w;
+        if (orient.auto(want, System.currentTimeMillis())) applyOrient();
+    }
+    // Grip follower: turning the phone back the other way returns the
+    // screen too (armed + sustained logic lives in OrientMachine).
+    void startOrientListener() {
+        if (orientListener == null) {
+            orientListener = new OrientationEventListener(this) {
+                @Override public void onOrientationChanged(int angle) {
+                    if (!inPlayer) return;
+                    Boolean follow = orient.onPhysical(
+                            Core.physicalPortrait(angle), actualPortrait(),
+                            System.currentTimeMillis());
+                    if (follow != null) applyOrient(true);
+                }
+            };
+        }
+        if (orientListener.canDetectOrientation()) orientListener.enable();
+    }
+    void stopOrientListener() {
+        if (orientListener != null) orientListener.disable();
+    }
+    void enterFullscreen() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+        hideSystemBars();
+    }
+    void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsets.Type.systemBars());
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+    void exitFullscreen() {
+        inPlayer = false;
+        lastRequestedOrient = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            getWindow().setAttributes(lp);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) c.show(WindowInsets.Type.systemBars());
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        }
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (pinEnabled() && !locked && backgroundAt > 0
+                && System.currentTimeMillis() - backgroundAt > 60_000) {
+            locked = true;
+            showLockScreen();
+            return;
+        }
+        backgroundAt = 0;
+        if (inPlayer) {
+            startOrientListener();
+            if (actualPortrait() != orient.portrait) applyOrient(true);
+            else syncOrientUi();
+        }
+        // Scan may have finished in the background while this activity was
+        // paused/recreated: pick up the saved index + summary.
+        if (!ScanService.running && scanning) {
+            scanning = false;
+            loadIndex();
+            if (homeVisible()) showHome(curTab == 1 ? 1 : 0);
+        } else if (ScanService.running) {
+            scanning = true;
+            if (!ScanService.statusText.isEmpty()) scanStatus = ScanService.statusText;
+            if (homeVisible() && !scanStatus.isEmpty()) setStatus(scanStatus);
+            updateScanBtn();
+        }
+    }
+    @Override protected void onPause() { super.onPause(); activityResumed = false; savePos();
+        stopOrientListener();
+        backgroundAt = System.currentTimeMillis();
+        try { if (player != null && playerReady && player.isPlaying()) player.pause(); } catch (Exception ignored) {}
+        if (inPlayer) { updatePlayUi(); setControlsVisible(true); } }
+
+    int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+    int navBarH() {
+        int id = getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+        return id > 0 ? getResources().getDimensionPixelSize(id) : 0;
+    }
+    int statusBarH() {
+        int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return id > 0 ? getResources().getDimensionPixelSize(id) : dp(24);
+    }
+    GradientDrawable strokeBg(int color, int stroke, int radiusDp) {
+        GradientDrawable g = roundBg(color, radiusDp);
+        g.setStroke(dp(1), stroke); return g;
+    }
+    TextView label(String s) {
+        TextView t = tv(s, T_CAPTION, SUB);
+        t.setPadding(dp(2), dp(12), dp(2), dp(6));
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+    TextView tv(String s, int sp, int color) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); return t;
+    }
+    GradientDrawable roundBg(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color); g.setCornerRadius(dp(radiusDp)); return g;
+    }
+    GradientDrawable gradBg(int c1, int c2, int radiusDp) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+        g.setCornerRadius(dp(radiusDp)); return g;
+    }
+    GradientDrawable gradBg3(int c1, int c2, int c3, int radiusDp) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{c1, c2, c3});
+        g.setCornerRadius(dp(radiusDp)); return g;
+    }
+    GradientDrawable strokeGradBg(int c1, int c2, int stroke, int radiusDp) {
+        GradientDrawable g = gradBg(c1, c2, radiusDp);
+        g.setStroke(dp(1), stroke); return g;
+    }
+    // Stroke + pressed/disabled states (cards, chips, secondary buttons).
+    android.graphics.drawable.StateListDrawable strokeStateBg(
+            int normal, int pressed, int stroke, int radiusDp) {
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{-android.R.attr.state_enabled},
+                strokeBg(DISABLED_BG, LINE, radiusDp));
+        st.addState(new int[]{android.R.attr.state_pressed},
+                strokeBg(pressed, stroke, radiusDp));
+        st.addState(new int[]{}, strokeBg(normal, stroke, radiusDp));
+        return st;
+    }
+    // Gradient + stroke + pressed/disabled states (primary buttons, selected chips).
+    android.graphics.drawable.StateListDrawable gradStateBg(
+            int c1, int c2, int pressed, int stroke, int radiusDp) {
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{-android.R.attr.state_enabled},
+                roundBg(PRIMARY_DISABLED, radiusDp));
+        st.addState(new int[]{android.R.attr.state_pressed},
+                strokeGradBg(pressed, pressed, stroke, radiusDp));
+        st.addState(new int[]{}, strokeGradBg(c1, c2, stroke, radiusDp));
+        return st;
+    }
+    // Background with pressed + disabled states, same radius everywhere.
+    android.graphics.drawable.StateListDrawable stateBg(int normal, int pressed, int radiusDp) {
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{-android.R.attr.state_enabled},
+                roundBg(DISABLED_BG, radiusDp));
+        st.addState(new int[]{android.R.attr.state_pressed}, roundBg(pressed, radiusDp));
+        st.addState(new int[]{}, roundBg(normal, radiusDp));
+        return st;
+    }
+    android.content.res.ColorStateList btnTextColors(int normal) {
+        return new android.content.res.ColorStateList(
+                new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{FAINT, normal});
+    }
+    Button btn(String s) {
+        Button b = new Button(this); b.setText(s);
+        b.setTextColor(btnTextColors(TXT)); b.setTextSize(T_BTN);
+        b.setBackground(strokeStateBg(CARD2, PRESS, CARD_LINE, R_BTN)); b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setPadding(dp(12), dp(4), dp(12), dp(4));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(BTN_H));
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3)); b.setLayoutParams(lp);
+        return b;
+    }
+    Button btnPrimary(String s) {
+        Button b = btn(s);
+        b.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_BTN));
+        b.setElevation(dp(3));
+        b.setTextColor(btnTextColors(Color.WHITE)); b.setTextSize(15);
+        b.getPaint().setFakeBoldText(true); return b;
+    }
+    LinearLayout cardBox() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        l.setElevation(dp(2));
+        l.setPadding(dp(CARD_PAD), dp(CARD_PAD), dp(CARD_PAD), dp(CARD_PAD));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(6), 0, dp(6)); l.setLayoutParams(lp);
+        return l;
+    }
+    TextView sectionTitle(String s) {
+        TextView t = tv(s, T_SECTION, TXT); t.getPaint().setFakeBoldText(true);
+        t.setPadding(dp(2), dp(8), 0, dp(4)); return t;
+    }
+    // Section header: icon+title left, count small right, uniform spacing.
+    View sectionHeader(String s, int count) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(6), dp(2), dp(2));
+        TextView t = tv(s, T_SECTION, TXT);
+        t.getPaint().setFakeBoldText(true);
+        t.setLetterSpacing(0.02f);
+        row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        if (count >= 0) {
+            TextView n = tv(count + " 部", T_CAPTION, FAINT);
+            row.addView(n);
+        }
+        return row;
+    }
+    TextView chip(String s, boolean selected) {
+        TextView t = tv(s, T_BODY, selected ? Color.WHITE : SUB);
+        if (selected) t.getPaint().setFakeBoldText(true);
+        // Trailing count ("电影 128") smaller + fainter than the label.
+        java.util.regex.Matcher cm =
+                java.util.regex.Pattern.compile("^(.*) (\\d+)$").matcher(s);
+        if (cm.matches()) {
+            android.text.SpannableString ss = new android.text.SpannableString(s);
+            int from = cm.start(2) - 1;
+            ss.setSpan(new android.text.style.RelativeSizeSpan(0.82f),
+                    from, s.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(
+                    selected ? 0xCCFFFFFF : FAINT),
+                    from, s.length(), android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            t.setText(ss);
+        }
+        t.setBackground(selected
+                ? gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_PILL)
+                : strokeStateBg(CARD, CARD2, CARD_LINE, R_PILL));
+        t.setPadding(dp(14), dp(5), dp(14), dp(5));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMargins(0, dp(1), dp(8), dp(1)); t.setLayoutParams(lp);
+        return t;
+    }
+    void roundClip(View v, int radiusDp) {
+        v.setClipToOutline(true);
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            public void getOutline(View view, Outline o) {
+                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
+            }
+        });
+    }
+    // Bottom tab bar: 首页 / 收藏 / 片源 / 设置
+    View bottomNav(int active) {
+        curTab = active;
+        String[] icons = {"⌂", "★", "▦", "⚙"};
+        String[] names = {"首页", "收藏", "片源", "设置"};
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(NAV_BG);
+        View divider = new View(this);
+        divider.setBackgroundColor(CARD_LINE);
+        wrap.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2)));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(NAV_BG);
+        bar.setPadding(dp(8), dp(6), dp(8), dp(8) + navBarH());
+        for (int i = 0; i < 4; i++) {
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER);
+            boolean sel = i == active;
+            tab.setBackground(sel ? strokeBg(NAV_SEL, CARD_LINE, R_PILL)
+                    : stateBg(0x00000000, CARD, R_PILL));
+            TextView ic = tv(icons[i], T_ICON, sel ? ACC : SUB); ic.setGravity(Gravity.CENTER);
+            TextView nm = tv(names[i], T_NAV, sel ? TXT : SUB); nm.setGravity(Gravity.CENTER);
+            if (sel) nm.getPaint().setFakeBoldText(true);
+            tab.addView(ic); tab.addView(nm);
+            tab.setPadding(0, dp(4), 0, dp(4));
+            final int idx = i;
+            tab.setOnClickListener(v -> {
+                if (idx == 0) { curCategory = "全部"; showHome(0); }
+                else if (idx == 1) { curCategory = "收藏"; showHome(1); }
+                else if (idx == 2) showSettings();
+                else showSettingsPage();
+            });
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, -2, 1);
+            tabLp.setMargins(dp(3), 0, dp(3), 0);
+            bar.addView(tab, tabLp);
+        }
+        wrap.addView(bar);
+        return wrap;
+    }
+    // Wrap a scrolling page with the bottom nav pinned below it.
+    View withNav(View content, int active) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(bottomNav(active));
+        return root;
+    }
+    EditText field(String hint, String val, boolean pwd) {
+        EditText e = new EditText(this); e.setHint(hint); e.setText(val);
+        e.setTextColor(TXT); e.setHintTextColor(FAINT);
+        e.setBackground(strokeBg(FIELD, LINE, R_BTN)); e.setTextSize(T_BODY);
+        e.setPadding(dp(12), dp(8), dp(12), dp(8)); e.setSingleLine(true);
+        if (pwd) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(FIELD_H));
+        lp.setMargins(0, 0, 0, 0); e.setLayoutParams(lp);
+        return e;
+    }
+    LinearLayout col() {
+        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL);
+        l.setBackgroundColor(BG);
+        l.setPadding(dp(PAGE_PAD), dp(8), dp(PAGE_PAD), dp(24)); return l;
+    }
+
+
+    // Status line takes no space while empty (it used to leave a blank
+    // line between the banner and the search row).
+    void setStatus(String t) {
+        if (statusTv == null) return;
+        statusTv.setText(t == null ? "" : t);
+        statusTv.setVisibility(t == null || t.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+    boolean isFav(Core.Item it) { return prefs.getBoolean("fav_" + md5(it.videoUrl), false); }
+    void toggleFav(Core.Item it) {
+        boolean now = !isFav(it);
+        prefs.edit().putBoolean("fav_" + md5(it.videoUrl), now).apply();
+        toast(now ? "已收藏 ★" : "已取消收藏");
+    }
+    boolean isWatched(Core.Item it) {
+        if (it.demo) return false;
+        if (prefs.getBoolean("watched_" + md5(it.videoUrl), false)) return true;
+        long pos = prefs.getLong("pos_" + md5(it.videoUrl), 0);
+        long dur = prefs.getLong("dur_" + md5(it.videoUrl), 0);
+        return dur > 0 && pos * 100 >= dur * 95;
+    }
+    boolean hasWatchRecord(Core.Item it) {
+        String h = md5(it.videoUrl);
+        return prefs.getLong("pos_" + h, 0) > 0
+                || prefs.getBoolean("watched_" + h, false);
+    }
+    void deleteWatchRecords(List<Core.Item> list) {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (Core.Item it : list) {
+            String h = md5(it.videoUrl);
+            ed.remove("pos_" + h).remove("time_" + h)
+                    .remove("dur_" + h).remove("watched_" + h);
+        }
+        ed.apply();
+    }
+    int watchRecordTotal() {
+        return Core.watchRecordCount(prefs.getAll().keySet());
+    }
+    TextView watchedBadge() {
+        TextView b = tv("已看", T_CAPTION, Color.WHITE);
+        b.setBackground(roundBg(0xB3000000, R_PILL));
+        b.setPadding(dp(6), dp(1), dp(6), dp(1));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.END);
+        lp.setMargins(0, 0, dp(6), dp(6));
+        b.setLayoutParams(lp);
+        return b;
+    }
+    java.util.Set<String> disabledCache; String disabledCacheKey = null;
+    int sourceCount() {
+        String key = prefs.getString("sources", "");
+        if (disabledCache != null && key.equals(disabledCacheKey)
+                && cachedSourceCount >= 0) return cachedSourceCount;
+        cachedSourceCount = loadSources().size();
+        return cachedSourceCount;
+    }
+    int cachedSourceCount = -1;
+    java.util.Set<String> disabledSrcIds() {
+        // Cached: groupOf() runs per card, and loadSources() re-parses the
+        // prefs JSON every call -- thousands of times on a big library.
+        String key = prefs.getString("sources", "");
+        if (disabledCache != null && key.equals(disabledCacheKey)) return disabledCache;
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Source src : loadSources()) if (!src.enabled) out.add(src.id);
+        disabledCache = out; disabledCacheKey = key;
+        return out;
+    }
+    boolean visibleItem(Core.Item it, java.util.Set<String> disabled) {
+        return it.demo || !disabled.contains(it.srcId);
+    }
+
+    // ---- Series / duplicate display grouping ----
+    // Context-aware keys over the whole library (Core.resolveGroupKeys):
+    // a show whose files were only partly recognised as episodes still
+    // yields ONE card. Cached by a cheap fingerprint of grouping fields.
+    Map<Core.Item, String> resolvedKeysFor(List<Core.Item> extra) {
+        List<Core.Item> all = new ArrayList<>(items);
+        if (extra != null && !extra.isEmpty()) {
+            java.util.Set<Core.Item> seen = Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<>());
+            seen.addAll(items);
+            for (Core.Item x : extra) if (seen.add(x)) all.add(x);
+        }
+        long fp = all.size();
+        for (Core.Item x : all) {
+            fp = fp * 31 + x.title.hashCode();
+            fp = fp * 31 + x.year.hashCode();
+            fp = fp * 31 + x.fileName.hashCode();
+            fp = fp * 31 + x.srcId.hashCode();
+            fp = fp * 31 + x.category.hashCode();
+            fp = fp * 31 + x.videoUrl.hashCode();
+        }
+        if (resolvedKeys != null && fp == resolvedFingerprint
+                && resolvedKeys.size() == all.size()) return resolvedKeys;
+        resolvedKeys = Core.resolveGroupKeys(all);
+        resolvedFingerprint = fp;
+        groupsByKey = new HashMap<>();
+        for (Core.Item x : all) {
+            String k = resolvedKeys.get(x);
+            if (k == null) k = Core.groupKey(x);
+            List<Core.Item> grp = groupsByKey.get(k);
+            if (grp == null) { grp = new ArrayList<>(); groupsByKey.put(k, grp); }
+            grp.add(x);
+        }
+        return resolvedKeys;
+    }
+    String gkey(Core.Item it) {
+        String k = resolvedKeysFor(java.util.Collections.singletonList(it)).get(it);
+        return k == null ? Core.groupKey(it) : k;
+    }
+    List<Core.Item> groupOf(Core.Item it) {
+        Map<Core.Item, String> keys = resolvedKeysFor(java.util.Collections.singletonList(it));
+        String key = keys.get(it);
+        if (key == null) key = Core.groupKey(it);
+        java.util.Set<String> disabled = disabledSrcIds();
+        List<Core.Item> grp = groupsByKey == null ? null : groupsByKey.get(key);
+        List<Core.Item> out = new ArrayList<>();
+        if (grp != null) for (Core.Item x : grp)
+            if (visibleItem(x, disabled) || x == it) out.add(x);
+        if (!out.contains(it)) out.add(it);
+        return out;
+    }
+    boolean isSeriesGroup(List<Core.Item> grp) {
+        if (grp.size() < 2) return false;
+        java.util.Set<String> eps = new java.util.HashSet<>();
+        for (Core.Item x : grp) {
+            int[] e = Core.episodeOfAny(x);
+            if (e != null) eps.add(e[0] + "x" + e[1]);
+        }
+        return eps.size() > 1;
+    }
+    // One representative per distinct episode (prefer playable, then larger file).
+    List<Core.Item> distinctEpisodes(List<Core.Item> grp) {
+        Map<String, Core.Item> byEp = new java.util.TreeMap<>();
+        for (Core.Item x : grp) {
+            int[] e = Core.episodeOfAny(x);
+            if (e == null) continue;
+            String k = String.format("%02dx%03d", e[0], e[1]);
+            Core.Item cur = byEp.get(k);
+            if (cur == null || betterFile(x, cur)) byEp.put(k, x);
+        }
+        return new ArrayList<>(byEp.values());
+    }
+    boolean betterFile(Core.Item a, Core.Item b) {
+        boolean ai = Core.isIso(a.fileName), bi = Core.isIso(b.fileName);
+        if (ai != bi) return bi; // non-ISO wins
+        boolean ap = !a.posterUrl.isEmpty(), bp = !b.posterUrl.isEmpty();
+        if (ap != bp) return ap;
+        return a.size > b.size;
+    }
+    String groupBadge(List<Core.Item> grp) {
+        if (isSeriesGroup(grp)) return "共" + distinctEpisodes(grp).size() + "集";
+        if (grp.size() > 1) return grp.size() + "个线路";
+        return "";
+    }
+    // Collapse series episodes / duplicate movies to one card each, keeping
+    // list order. Representative: continue mode = latest-watched episode,
+    // else first in list unless a later file is clearly better (playable).
+    List<Core.Item> collapse(List<Core.Item> list, boolean continueMode) {
+        List<Core.Item> out = new ArrayList<>();
+        Map<String, Integer> pos = new HashMap<>();
+        Map<Core.Item, String> keys = resolvedKeysFor(list);
+        for (Core.Item it : list) {
+            String key = keys.get(it);
+            if (key == null) key = Core.groupKey(it);
+            Integer i = pos.get(key);
+            if (i == null) { pos.put(key, out.size()); out.add(it); }
+            else {
+                Core.Item cur = out.get(i);
+                boolean swap;
+                if (continueMode) {
+                    long ta = prefs.getLong("time_" + md5(it.videoUrl), 0);
+                    long tc = prefs.getLong("time_" + md5(cur.videoUrl), 0);
+                    swap = ta > tc;
+                } else swap = Core.isIso(cur.fileName) && !Core.isIso(it.fileName);
+                if (swap) out.set(i, it);
+            }
+        }
+        java.util.Set<String> disabled = disabledSrcIds();
+        for (Core.Item rep : out) {
+            // Badge from the full group, via the once-built group cache.
+            // (groupOf(rep) here re-fingerprinted the whole library per
+            // card -- quadratic on a 2000-film library.)
+            String rk = keys.get(rep);
+            List<Core.Item> raw = groupsByKey == null ? null : groupsByKey.get(rk);
+            List<Core.Item> grp = new ArrayList<>();
+            if (raw != null) for (Core.Item x : raw)
+                if (visibleItem(x, disabled) || x == rep) grp.add(x);
+            if (!grp.contains(rep)) grp.add(rep);
+            String b = groupBadge(grp);
+            if (!b.isEmpty()) badgeByUrl.put(rep.videoUrl, b);
+            else badgeByUrl.remove(rep.videoUrl);
+            boolean anyNew = false;
+            for (Core.Item x : grp) if (isNew(x)) { anyNew = true; break; }
+            if (anyNew) newGroupUrls.add(rep.videoUrl);
+            else newGroupUrls.remove(rep.videoUrl);
+        }
+        return out;
+    }
+    TextView countBadge(String text) {
+        TextView b = tv(text, T_CAPTION, Color.WHITE);
+        b.getPaint().setFakeBoldText(true);
+        b.setTextSize(11);
+        b.setBackground(roundBg(0xCC1D4E89, R_PILL));
+        b.setPadding(dp(7), dp(2), dp(7), dp(2));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.START);
+        lp.setMargins(dp(6), 0, 0, dp(6));
+        b.setLayoutParams(lp);
+        return b;
+    }
+    // Last-watched episode of a series (for detail play / resume), else first.
+    Core.Item seriesPlayTarget(List<Core.Item> grp) {
+        List<Core.Item> eps = distinctEpisodes(grp);
+        if (eps.isEmpty()) return grp.get(0);
+        Core.Item best = null; long bestT = -1;
+        for (Core.Item x : grp) {
+            long pos = prefs.getLong("pos_" + md5(x.videoUrl), 0);
+            long t = prefs.getLong("time_" + md5(x.videoUrl), 0);
+            if (pos > 5000 && !isWatched(x) && t > bestT) { bestT = t; best = x; }
+        }
+        if (best != null) {
+            int[] be = Core.episodeOfAny(best);
+            for (Core.Item x : eps) {
+                int[] e = Core.episodeOfAny(x);
+                if (e != null && be != null && e[0] == be[0] && e[1] == be[1]) return x;
+            }
+            return best;
+        }
+        return eps.get(0);
+    }
+    String epLabel(Core.Item it, boolean multiSeason) {
+        int[] e = Core.episodeOfAny(it);
+        if (e == null) return it.fileName;
+        return multiSeason ? "S" + e[0] + "E" + e[1] : "第" + e[1] + "集";
+    }
+
+    boolean isNew(Core.Item it) { return !it.demo && newUrls.contains(it.videoUrl); }
+    void clearNew(Core.Item it) {
+        if (newUrls.remove(it.videoUrl))
+            prefs.edit().putStringSet("newUrls", new java.util.HashSet<>(newUrls)).apply();
+    }
+    TextView newBadge() { return newBadge(false); }
+    // “NEW” is a small corner tag flush with the poster's top-right
+    // edge (v0.4.12): no top/right margin, top-right radius matches
+    // the poster (R_POSTER), bottom-left gets a small radius, the
+    // other corners are square so it reads as part of the poster
+    // corner instead of a floating pill. When the favourite star is
+    // also at the top-right, shift “NEW” left of it (still flush
+    // with the top edge, small radii all round) so they never
+    // overlap; 集数/线路 (bottom-left) and 已看 (bottom-right)
+    // are clear of it.
+    GradientDrawable newBadgeBg(boolean favVisible) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(NEW_BG);
+        float tr = dp(favVisible ? 4 : R_POSTER), bl = dp(8);
+        float tl = dp(favVisible ? 4 : 0), br = dp(favVisible ? 4 : 0);
+        // Corner order: TL, TR, BR, BL (x/y pairs).
+        g.setCornerRadii(new float[]{tl, tl, tr, tr, br, br, bl, bl});
+        return g;
+    }
+    TextView newBadge(boolean favVisible) {
+        TextView b = tv("NEW", T_CAPTION, Color.WHITE);
+        b.getPaint().setFakeBoldText(true);
+        b.setTextSize(9);
+        b.setLetterSpacing(0.04f);
+        b.setIncludeFontPadding(false);
+        b.setPadding(dp(5), dp(2), dp(5), dp(2));
+        placeNewBadge(b, favVisible);
+        return b;
+    }
+    void placeNewBadge(TextView b, boolean favVisible) {
+        b.setBackground(newBadgeBg(favVisible));
+        FrameLayout.LayoutParams lp = b.getLayoutParams() instanceof FrameLayout.LayoutParams
+                ? (FrameLayout.LayoutParams) b.getLayoutParams()
+                : new FrameLayout.LayoutParams(-2, -2);
+        lp.width = -2; lp.height = -2;
+        lp.gravity = Gravity.TOP | Gravity.END;
+        // Flush top; flush right unless the star needs the corner.
+        lp.setMargins(0, 0, dp(favVisible ? 34 : 0), 0);
+        b.setLayoutParams(lp);
+    }
+    // 0 稳妥 (serial, anti-ban first) 1 正常 (recommended). Default 正常
+    // for users who never touched the setting; a stored choice is kept.
+    int scanSpeed() { return prefs.getInt("scanSpeed", 1) == 1 ? 1 : 0; }
+    // One gate for every scan request start (PROPFIND + .nfo GET):
+    // starts are staggered by staggerMs no matter how many workers run,
+    // so concurrency hides latency without bursting at CD2/115.
+    // A 429/403 widens the stagger (penalize) for the rest of the scan.
+    static class ReqGate {
+        private long nextStart = 0;
+        volatile int staggerMs;
+        ReqGate(int staggerMs) { this.staggerMs = staggerMs; }
+        void awaitTurn() throws Exception {
+            long wait;
+            synchronized (this) {
+                long now = System.currentTimeMillis();
+                long start = Math.max(now, nextStart);
+                nextStart = start + staggerMs;
+                wait = start - now;
+            }
+            for (long slept = 0; slept < wait; slept += 100) {
+                if (ScanService.stopRequested) throw new Exception("SCAN_CANCELLED");
+                Thread.sleep(Math.min(100, wait - slept));
+            }
+        }
+        void penalize() { staggerMs = Math.min(600, staggerMs * 2); }
+    }
+    String fmtBytes(long n) {
+        if (n < 1024) return n + " B";
+        if (n < 1024 * 1024) return String.format("%.0f KB", n / 1024.0);
+        return String.format("%.1f MB", n / 1048576.0);
+    }
+    long posterCacheBytes() {
+        long sum = 0;
+        File[] fs = getCacheDir().listFiles();
+        if (fs != null) for (File f : fs) if (f.getName().startsWith("p_")) sum += f.length();
+        return sum;
+    }
+    boolean summaryRefreshPending = false;
+    // Scan-summary dialog: long text scrolls; closing refreshes home
+    // exactly once (v0.4.9: rebuilding home behind the dialog while
+    // 2142 .nfo reads ran was part of the post-scan freeze).
+    void showSummaryDialog(String text) {
+        ScrollView dsv = new ScrollView(this);
+        TextView body = tv(text, T_SMALL, SUB);
+        body.setLineSpacing(dp(5), 1.2f);
+        body.setPadding(dp(20), dp(8), dp(20), dp(16));
+        dsv.addView(body);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("▦ 扫库总结")
+                .setView(dsv)
+                .setPositiveButton("知道了", null);
+        List<Core.FailedDir> failed = loadFailedDirs();
+        if (!failed.isEmpty() && !scanning)
+            b.setNeutralButton("重试失败文件夹（" + failed.size() + "）",
+                    (d, w) -> retryFailedDirs());
+        AlertDialog dlg = b.create();
+        dlg.setOnDismissListener(d -> {
+            if (summaryRefreshPending) {
+                summaryRefreshPending = false;
+                if (homeVisible()) {
+                    showHome(curTab == 1 ? 1 : 0);
+                    if (!scanStatus.isEmpty()) setStatus(scanStatus);
+                }
+            }
+        });
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
+            int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.82f);
+            dlg.getWindow().setLayout(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT, maxH);
+        }
+        Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (ok != null) ok.setTextColor(ACC);
+        Button retry = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (retry != null) retry.setTextColor(ACC);
+    }
+    // Last scan summary as a folded one-line row (home / sources / settings):
+    // tap for the full dialog, ✕ dismisses until the next scan. Null if
+    // never scanned or dismissed.
+    View summaryCard() {
+        String sum = prefs.getString("scanSummary", "");
+        if (sum.isEmpty()) return null;
+        if (prefs.getInt("scanSummaryDismissed", 0) == sum.hashCode()) return null;
+        String[] ls = sum.split("\n");
+        String head = ls.length > 0 ? ls[0] : "";
+        String added = "";
+        if (ls.length > 1) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("新增 (\\d+)").matcher(ls[1]);
+            if (m.find()) added = " · 新增 " + m.group(1) + " 部";
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
+        row.setElevation(dp(2));
+        row.setPadding(dp(CARD_PAD), dp(2), dp(6), dp(2));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.setMargins(0, dp(4), 0, 0); row.setLayoutParams(rlp);
+        TextView t = tv("▦ 扫库总结 " + head + added, T_SMALL, SUB);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        Button bClose = btn("✕");
+        bClose.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(32)));
+        bClose.setOnClickListener(v -> {
+            prefs.edit().putInt("scanSummaryDismissed", sum.hashCode()).apply();
+            row.setVisibility(View.GONE);
+        });
+        row.addView(bClose);
+        row.setOnClickListener(v -> showSummaryDialog(sum));
+        return row;
+    }
+
+    // ---------- .nfo backfill manager (v0.4.9) ----------
+    // 2142 deferred reads used to run at scan speed with no progress or
+    // pause, competing with browsing/playback right after the summary.
+    // Now: bounded workers, foreground crawl / playback pause, results
+    // batch-merged (50 or 5s), index saved throttled in background,
+    // wall refreshed once at the end. Unchecked items are re-derived
+    // from the index after a kill/update, so nothing indexed is lost.
+    List<Core.Item> uncheckedNfoItems() {
+        List<Core.Item> out = new ArrayList<>();
+        for (Core.Item it : items)
+            if (!it.demo && !it.nfoUrl.isEmpty() && !it.nfoChecked) out.add(it);
+        return out;
+    }
+    void enqueueNfoBackfill(List<Core.Item> list) {
+        if (list == null || list.isEmpty() || demoMode) return;
+        synchronized (nfoBackfillQueue) {
+            int added = 0;
+            for (Core.Item it : list) {
+                if (it.nfoUrl.isEmpty() || it.nfoChecked) continue;
+                if (nfoBackfillQueued.add(it.videoUrl)) {
+                    nfoBackfillQueue.add(it); added++;
+                }
+            }
+            if (added == 0) return;
+            if (nfoBackfillTotal == 0
+                    || nfoBackfillDone + nfoBackfillFailed >= nfoBackfillTotal) {
+                nfoBackfillTotal = added;
+                nfoBackfillDone = 0; nfoBackfillFailed = 0;
+            } else nfoBackfillTotal += added;
+        }
+        ensureNfoWorkers();
+        updateNfoCardUi(true);
+    }
+    void ensureNfoWorkers() {
+        synchronized (nfoBackfillQueue) {
+            if (nfoWorkersStarted) return;
+            nfoWorkersStarted = true;
+        }
+        for (int w = 0; w < 2; w++) {
+            final int workerIdx = w;
+            Thread t = new Thread(() -> nfoWorkerLoop(workerIdx), "nfo-backfill-" + w);
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+    void nfoWorkerLoop(int workerIdx) {
+        while (true) {
+            Core.Item it;
+            synchronized (nfoBackfillQueue) {
+                it = nfoBackfillQueue.peek();
+            }
+            if (it == null) {
+                flushNfoBatch(true);
+                try { Thread.sleep(800); } catch (Exception ignored) {}
+                continue;
+            }
+            int[] rate = Core.nfoRate(activityResumed, inPlayer,
+                    nfoBackfillPaused, scanSpeed() == 0);
+            if (rate[2] == 1 || workerIdx >= rate[0]) {
+                try { Thread.sleep(600); } catch (Exception ignored) {}
+                continue;
+            }
+            synchronized (nfoBackfillQueue) {
+                it = nfoBackfillQueue.poll();
+                if (it == null) continue;
+                nfoBackfillActive++;
+            }
+            // Global start stagger, wider in foreground (rate[1]).
+            long wait;
+            synchronized (nfoBackfillQueue) {
+                long now = System.currentTimeMillis();
+                long start = Math.max(now, nfoNextStartAt);
+                nfoNextStartAt = start + rate[1];
+                wait = start - now;
+            }
+            if (wait > 0) {
+                try { Thread.sleep(wait); } catch (Exception ignored) {}
+            }
+            boolean ok = false;
+            for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+                int code = -1;
+                try {
+                    HttpURLConnection nc = conn(it.nfoUrl, "GET", authFor(it));
+                    nc.setConnectTimeout(6000); nc.setReadTimeout(12000);
+                    code = nc.getResponseCode();
+                    if (code == 200) {
+                        Core.Item tmp = copyItem(it);
+                        Core.applyNfo(tmp, readAll(nc.getInputStream(), 500_000));
+                        tmp.nfoChecked = true;
+                        synchronized (nfoBackfillQueue) {
+                            if (nfoBatchResults.isEmpty())
+                                nfoBatchSince = System.currentTimeMillis();
+                            nfoBatchResults.add(tmp);
+                        }
+                        ok = true;
+                    }
+                } catch (Exception ignored) {}
+                if (!ok && attempt == 0
+                        && (code == 429 || code == 403 || code == 500 || code == 503)) {
+                    synchronized (nfoBackfillQueue) {
+                        nfoNextStartAt = Math.max(nfoNextStartAt,
+                                System.currentTimeMillis() + 3000);
+                    }
+                    try { Thread.sleep(3000); } catch (Exception ignored) {}
+                }
+            }
+            synchronized (nfoBackfillQueue) {
+                nfoBackfillActive--;
+                nfoBackfillQueued.remove(it.videoUrl);
+                if (ok) nfoBackfillDone++; else nfoBackfillFailed++;
+            }
+            flushNfoBatch(false);
+            updateNfoCardUi(false);
+        }
+    }
+    /** Apply a batch of parsed .nfo results to the live items at once.
+     *  No regroup/refresh per item; index save throttled + background. */
+    void flushNfoBatch(boolean force) {
+        List<Core.Item> batch;
+        synchronized (nfoBackfillQueue) {
+            long elapsed = nfoBatchSince == 0 ? 0
+                    : System.currentTimeMillis() - nfoBatchSince;
+            boolean queueEmpty = nfoBackfillQueue.isEmpty()
+                    && nfoBackfillActive == 0;
+            if (!Core.nfoBatchDue(nfoBatchResults.size(), elapsed,
+                    force && queueEmpty)) return;
+            batch = new ArrayList<>(nfoBatchResults);
+            nfoBatchResults.clear();
+            nfoBatchSince = 0;
+        }
+        if (batch.isEmpty()) return;
+        Map<String, Core.Item> byUrl = new HashMap<>();
+        for (Core.Item it : items) byUrl.put(it.videoUrl, it);
+        for (Core.Item tmp : batch) {
+            Core.Item it = byUrl.get(tmp.videoUrl);
+            if (it == null) continue;
+            it.title = tmp.title; it.year = tmp.year; it.plot = tmp.plot;
+            it.actors = tmp.actors; it.genres = tmp.genres;
+            it.rating = tmp.rating; it.runtime = tmp.runtime;
+            it.nfoChecked = true;
+        }
+        scheduleIndexSave(false);
+        boolean finished;
+        synchronized (nfoBackfillQueue) {
+            finished = nfoBackfillQueue.isEmpty() && nfoBackfillActive == 0
+                    && nfoBatchResults.isEmpty();
+        }
+        if (finished) {
+            scheduleIndexSave(true);
+            ui.post(() -> {
+                updateNfoCardUi(true);
+                if (homeVisible() && !scanning) refresh();
+            });
+        }
+    }
+    String nfoBackfillText() {
+        synchronized (nfoBackfillQueue) {
+            int left = nfoBackfillQueue.size() + nfoBackfillActive;
+            if (nfoBackfillTotal == 0 || (left == 0 && nfoBatchResults.isEmpty()))
+                return "";
+            return "简介补全 " + (nfoBackfillDone + nfoBackfillFailed)
+                    + "/" + nfoBackfillTotal + " · 还剩 " + left + " 部"
+                    + (nfoBackfillFailed > 0 ? " · 失败 " + nfoBackfillFailed : "")
+                    + (nfoBackfillPaused ? " · 已暂停"
+                            : inPlayer ? " · 播放中暂停" : " · 后台慢慢补，不影响浏览");
+        }
+    }
+    void updateNfoCardUi(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - nfoLastUiAt < 2000) return;
+        nfoLastUiAt = now;
+        ui.post(() -> {
+            String text = nfoBackfillText();
+            if (nfoCardTv != null && nfoCardTv.isAttachedToWindow())
+                nfoCardTv.setText(text);
+            if (nfoCardBtn != null && nfoCardBtn.isAttachedToWindow())
+                nfoCardBtn.setText(nfoBackfillPaused ? "继续补全" : "暂停补全");
+        });
+    }
+    View nfoBackfillCard() {
+        String text = nfoBackfillText();
+        if (text.isEmpty()) return null;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        card.setElevation(dp(2));
+        card.setPadding(dp(CARD_PAD), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.setMargins(0, dp(8), 0, dp(2));
+        card.setLayoutParams(clp);
+        nfoCardTv = tv(text, T_SMALL, SUB);
+        nfoCardTv.setLineSpacing(dp(3), 1.1f);
+        card.addView(nfoCardTv, new LinearLayout.LayoutParams(0, -2, 1));
+        nfoCardBtn = btn(nfoBackfillPaused ? "继续补全" : "暂停补全");
+        nfoCardBtn.setOnClickListener(v -> {
+            nfoBackfillPaused = !nfoBackfillPaused;
+            updateNfoCardUi(true);
+            toast(nfoBackfillPaused ? "简介补全已暂停" : "简介补全继续");
+        });
+        card.addView(nfoCardBtn);
+        return card;
+    }
+
+    // ---------- Failed directories: keep + targeted retry (v0.4.9) ----------
+    File failedDirsFile() { return new File(getFilesDir(), "failed-dirs.json"); }
+    synchronized List<Core.FailedDir> loadFailedDirs() {
+        if (failedDirsCache != null) return new ArrayList<>(failedDirsCache);
+        List<Core.FailedDir> out = new ArrayList<>();
+        try {
+            File f = failedDirsFile();
+            if (f.exists()) {
+                JSONArray arr = new JSONArray(readAll(new FileInputStream(f), 4_000_000));
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    out.add(new Core.FailedDir(o.optString("s"), o.optString("r"),
+                            o.optInt("d"), o.optString("why")));
+                }
+            }
+        } catch (Exception ignored) {}
+        failedDirsCache = out;
+        return new ArrayList<>(out);
+    }
+    void saveFailedDirs(List<Core.FailedDir> list) {
+        synchronized (this) { failedDirsCache = new ArrayList<>(list); }
+        List<Core.FailedDir> snap = new ArrayList<>(list);
+        pool.execute(() -> {
+            try {
+                JSONArray arr = new JSONArray();
+                for (Core.FailedDir d : snap) {
+                    JSONObject o = new JSONObject();
+                    o.put("s", d.srcId); o.put("r", d.rel);
+                    o.put("d", d.depth); o.put("why", d.reason);
+                    arr.put(o);
+                }
+                File tmp = new File(getFilesDir(), "failed-dirs.json.tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+                fos.close();
+                if (!tmp.renameTo(failedDirsFile())) tmp.delete();
+            } catch (Exception ignored) {}
+        });
+    }
+    View failedDirsCard() {
+        List<Core.FailedDir> failed = loadFailedDirs();
+        if (failed.isEmpty() || scanning || demoMode) return null;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        card.setElevation(dp(2));
+        card.setPadding(dp(CARD_PAD), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.setMargins(0, dp(8), 0, dp(2));
+        card.setLayoutParams(clp);
+        failedCardTv = tv("有 " + failed.size() + " 个文件夹上次没扫开"
+                + "（503/500/超时等），里面的影片可能还没入库", T_SMALL, SUB);
+        failedCardTv.setLineSpacing(dp(3), 1.1f);
+        card.addView(failedCardTv, new LinearLayout.LayoutParams(0, -2, 1));
+        Button b = btn("重试失败文件夹");
+        b.setOnClickListener(v -> retryFailedDirs());
+        card.addView(b);
+        return card;
+    }
+    /** Re-list only the directories that failed last time (and their
+     *  subtrees), merging into the current library. No full rescan. */
+    void retryFailedDirs() {
+        if (scanning || ScanService.running) { toast("正在扫描中…"); return; }
+        List<Core.FailedDir> failed = loadFailedDirs();
+        if (failed.isEmpty()) { toast("没有失败文件夹要重试"); return; }
+        List<Source> sources = loadSources();
+        Map<String, List<Core.FailedDir>> bySrc = new HashMap<>();
+        for (Core.FailedDir d : failed) {
+            List<Core.FailedDir> l = bySrc.get(d.srcId);
+            if (l == null) { l = new ArrayList<>(); bySrc.put(d.srcId, l); }
+            l.add(d);
+        }
+        scanning = true; demoMode = false;
+        scanStatus = "正在重试失败文件夹（" + failed.size() + " 个）…";
+        if (homeVisible()) setStatus(scanStatus);
+        updateScanBtn();
+        askNotifPermission();
+        ScanService.start(this, scanStatus);
+        pool.execute(() -> {
+            List<Core.FailedDir> remaining = new ArrayList<>();
+            int addedTotal = 0;
+            StringBuilder note = new StringBuilder();
+            for (Source src : sources) {
+                List<Core.FailedDir> dirs = bySrc.get(src.id);
+                if (dirs == null || dirs.isEmpty()) continue;
+                if (ScanService.stopRequested) { remaining.addAll(dirs); continue; }
+                List<Core.Item> sink = Collections.synchronizedList(new ArrayList<>());
+                Map<String, Core.Item> oldByUrl = new HashMap<>();
+                for (Core.Item old : items)
+                    if (src.id.equals(old.srcId)) {
+                        sink.add(old);
+                        oldByUrl.put(old.videoUrl, old);
+                    }
+                int before = sink.size();
+                java.util.Set<String> seen = Collections.synchronizedSet(
+                        new java.util.HashSet<>(oldByUrl.keySet()));
+                java.util.Set<String> resumeSeen =
+                        new java.util.HashSet<>(oldByUrl.keySet());
+                List<Core.Item> nfoQueue =
+                        Collections.synchronizedList(new ArrayList<>());
+                ScanStats st = new ScanStats();
+                ScanJob job = new ScanJob();
+                job.cp = null; // no checkpoint for a targeted retry
+                List<Core.ScanDir> pending = new ArrayList<>();
+                List<Core.ScanDir> visited = new ArrayList<>();
+                for (Core.FailedDir d : dirs) {
+                    pending.add(new Core.ScanDir(d.rel, d.depth));
+                    visited.add(new Core.ScanDir(d.rel, d.depth));
+                }
+                try {
+                    // Gentle: 2->4 way, wide stagger; 500/503 back off.
+                    scanBfs(src, Core.normalizeRoot(src.url), authOf(src),
+                            new int[]{2, 4, 1, 150}, new ReqGate(150),
+                            sink, seen, resumeSeen, nfoQueue, oldByUrl, 0,
+                            batch -> publishLive(mergeLive(
+                                    new ArrayList<>(items), batch),
+                                    "正在重试失败文件夹「" + src.name + "」…"),
+                            prog -> publishStatus(prog.replace(
+                                    "正在扫描", "正在重试失败文件夹")),
+                            st, job.statsLock, job, pending, visited);
+                } catch (Exception ex) {
+                    note.append(src.name).append(" 重试失败：")
+                            .append(ex.getMessage()).append("；");
+                }
+                synchronized (sink) {
+                    List<Core.Item> merged = mergeLive(new ArrayList<>(items), sink);
+                    addedTotal += Math.max(0, sink.size() - before);
+                    ui.post(() -> { items = merged; });
+                }
+                enqueueNfoBackfill(nfoQueue);
+                synchronized (job.statsLock) {
+                    remaining.addAll(st.failedDirs);
+                }
+                note.append(src.name).append(" 成功 ")
+                        .append(st.dirsOk).append(" · 仍失败 ")
+                        .append(st.skippedDirs).append("；");
+            }
+            // Sources no longer configured keep their entries listed.
+            for (Map.Entry<String, List<Core.FailedDir>> e : bySrc.entrySet()) {
+                boolean known = false;
+                for (Source src : sources) if (src.id.equals(e.getKey())) known = true;
+                if (!known) remaining.addAll(e.getValue());
+            }
+            saveFailedDirs(Core.mergeFailedDirs(null, remaining));
+            scheduleIndexSave(true);
+            String msg = "失败文件夹重试完成：新入库约 " + addedTotal + " 部 · "
+                    + note + (remaining.isEmpty() ? "全部扫开了"
+                            : "还剩 " + remaining.size() + " 个没扫开，可稍后再重试");
+            ui.post(() -> {
+                scanning = false;
+                scanStatus = msg;
+                ScanService.finish(this, msg);
+                updateScanBtn();
+                if (homeVisible()) { showHome(curTab == 1 ? 1 : 0); setStatus(msg); }
+                else toast(msg);
+            });
+        });
+    }
+
+    // Small poster card used by 继续观看 / 最近添加 rows.
+    View posterCard(Core.Item it, boolean withProgress) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
+        card.setElevation(dp(2));
+        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(92), -2);
+        clp.setMargins(0, dp(2), dp(10), dp(2)); card.setLayoutParams(clp);
+        FrameLayout frame = new FrameLayout(this);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setBackgroundColor(CARD2);
+        iv.setLayoutParams(new FrameLayout.LayoutParams(dp(76), dp(hPosterHDp)));
+        if (homeBuilding) homeHPosterIvs.add(iv);
+        roundClip(iv, R_POSTER);
+        loadPoster(it, iv);
+        frame.addView(iv);
+        if (isFav(it)) {
+            TextView badge = tv("★", T_BODY, STAR);
+            badge.setBackground(roundBg(BADGE_BG, R_PILL));
+            badge.setPadding(dp(6), dp(1), dp(6), dp(1));
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2,
+                    Gravity.TOP | Gravity.END);
+            blp.setMargins(0, dp(6), dp(6), 0);
+            frame.addView(badge, blp);
+        }
+        if (isWatched(it)) frame.addView(watchedBadge());
+        if (isNew(it) || newGroupUrls.contains(it.videoUrl)) frame.addView(newBadge(isFav(it)));
+        String gb = badgeByUrl.get(it.videoUrl);
+        if (gb != null && !gb.isEmpty()) frame.addView(countBadge(gb));
+        card.addView(frame);
+        if (withProgress) {
+            long pos = prefs.getLong("pos_" + md5(it.videoUrl), 0);
+            long dur = prefs.getLong("dur_" + md5(it.videoUrl), 0);
+            ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            pb.setMax(1000);
+            pb.setProgress(dur > 0 ? (int) Math.min(1000, pos * 1000 / dur) : 0);
+            android.graphics.drawable.LayerDrawable layers =
+                    new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{
+                    roundBg(LINE, R_PILL),
+                    new android.graphics.drawable.ClipDrawable(
+                            roundBg(ACC, R_PILL), Gravity.LEFT,
+                            android.graphics.drawable.ClipDrawable.HORIZONTAL)});
+            layers.setId(0, android.R.id.background);
+            layers.setId(1, android.R.id.progress);
+            pb.setProgressDrawable(layers);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(dp(76), dp(5));
+            pbLp.setMargins(0, dp(4), 0, 0);
+            pb.setLayoutParams(pbLp);
+            card.addView(pb);
+        }
+        TextView tt = tv(it.title, T_SMALL, TXT);
+        tt.setMaxLines(1); tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tt.setPadding(0, dp(2), 0, 0);
+        tt.setLayoutParams(new LinearLayout.LayoutParams(dp(76), -2));
+        card.addView(tt);
+        if (!withProgress) { // continue cards: progress bar says it, no extra line
+            String sub = (it.year.isEmpty() ? "" : it.year + " · ") + Core.shortCategory(it.category);
+            TextView subTv = tv(sub, T_CAPTION, SUB);
+            subTv.setMaxLines(1);
+            subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            subTv.setPadding(0, dp(1), 0, 0);
+            card.addView(subTv);
+        }
+        return card;
+    }
+    View hRow(String title, List<Core.Item> listIn, boolean withProgress) {
+        List<Core.Item> list = collapse(listIn, withProgress);
+        if (list.isEmpty()) return null;
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.addView(sectionHeader(title, list.size()));
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setOnScrollChangeListener((v, x, y, ox, oy) -> scheduleRefill(200));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (Core.Item it : list) {
+            View card = posterCard(it, withProgress);
+            if (withProgress) {
+                long pos = prefs.getLong("pos_" + md5(it.videoUrl), 0);
+                card.setOnClickListener(v -> { if (Core.isIso(it.fileName)) showIsoDialog(it, pos); else showPlayer(it, pos); });
+                card.setOnLongClickListener(v -> {
+                    prefs.edit().remove("pos_" + md5(it.videoUrl))
+                            .remove("time_" + md5(it.videoUrl)).apply();
+                    toast("已从继续观看移除《" + it.title + "》");
+                    showHome(0);
+                    return true;
+                });
+            } else card.setOnClickListener(v -> showDetail(it));
+            row.addView(card);
+        }
+        hsv.addView(row);
+        wrap.addView(hsv);
+        return wrap;
+    }
+    View continueRow() {
+        java.util.Set<String> disabled = disabledSrcIds();
+        // Compute pos/time once per item: md5+prefs inside the sort
+        // comparator was O(n log n) hashes on a 2207-item library.
+        List<Object[]> scored = new ArrayList<>();
+        for (Core.Item it : items) {
+            if (it.demo || !visibleItem(it, disabled)) continue;
+            String h = md5(it.videoUrl);
+            long pos = prefs.getLong("pos_" + h, 0);
+            if (pos > 5000 && !isWatched(it))
+                scored.add(new Object[]{it, prefs.getLong("time_" + h, 0)});
+        }
+        Collections.sort(scored, (a, b) -> Long.compare((Long) b[1], (Long) a[1]));
+        List<Core.Item> cont = new ArrayList<>();
+        for (Object[] o : scored) cont.add((Core.Item) o[0]);
+        return hRow("▶ 继续观看（长按卡片可移除）", cont, true);
+    }
+    View recentRow() {
+        java.util.Set<String> disabled = disabledSrcIds();
+        List<Core.Item> recent = new ArrayList<>();
+        for (Core.Item it : items) if (visibleItem(it, disabled)) recent.add(it);
+        Collections.sort(recent, (a, b) -> Long.compare(b.modified, a.modified));
+        if (recent.size() > 12) recent = recent.subList(0, 12);
+        return hRow("✦ 最近添加", recent, false);
+    }
+
+
+    // ---------- Home ----------
+    void showHome() { showHome(curTab == 1 ? 1 : 0); }
+    void showHome(int tab) {
+        stopVideo();
+        gridPosterDeltaPx = 0; hPosterHDp = 114; gridWindowStart = 0; gridRowPitchPx = 0;
+        homeHPosterIvs.clear(); homeSpacers = null; homeAllHeader = null;
+        final int fitToken = ++homeFitToken;
+        LinearLayout page = col(); homePage = page;
+        // Tight top/bottom so 最近添加 whole card shows above the nav.
+        page.setPadding(dp(PAGE_PAD), dp(6), dp(PAGE_PAD), 0);
+        // Header banner
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bannerBg = gradBg3(BANNER1, BANNER2, BANNER3, R_CARD);
+        bannerBg.setStroke(dp(1), CARD_LINE);
+        banner.setBackground(bannerBg);
+        banner.setElevation(dp(3));
+        banner.setPadding(dp(CARD_PAD), dp(7), dp(12), dp(7)); homeBanner = banner;
+        // App logo (抱头小高达) at the left of the title card.
+        ImageView logo = new ImageView(this);
+        int logoId = getResources().getIdentifier("ic_launcher", "mipmap", getPackageName());
+        if (logoId != 0) logo.setImageResource(logoId);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setContentDescription("高达放映厅 logo");
+        logo.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(12));
+            }
+        });
+        logo.setClipToOutline(true);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        logoLp.rightMargin = dp(10);
+        banner.addView(logo, logoLp);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView appName = tv("高达放映厅", T_TITLE2, TXT);
+        appName.getPaint().setFakeBoldText(true);
+        appName.setLetterSpacing(0.04f);
+        titles.addView(appName);
+        countTv = tv("", T_SMALL, ON_BANNER);
+        countTv.setSingleLine(true);
+        countTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        countTv.setPadding(0, dp(2), 0, 0);
+        titles.addView(countTv);
+        banner.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        CheckpointState ckState = scanning ? null : loadCheckpointState();
+        boolean canResume = ckState != null && ckState.cp != null
+                && ckState.invalidReason.isEmpty();
+        Button bScan = btn(scanning ? "■ 停止" : canResume ? "▶ 继续扫描" : "⟳ 扫描");
+        scanBtn = bScan;
+        bScan.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(38)));
+        bScan.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_PILL));
+        bScan.setElevation(dp(3));
+        bScan.getPaint().setFakeBoldText(true);
+        bScan.setTextColor(Color.WHITE);
+        bScan.setOnClickListener(v -> {
+            if (scanning) requestStopScan();
+            else if (canResume) resumeCheckpoint();
+            else startScan();
+        });
+        banner.addView(bScan);
+        page.addView(banner);
+        View sp1 = new View(this); page.addView(sp1, new LinearLayout.LayoutParams(-1, 0));
+        statusTv = tv("", T_SMALL, SUB);
+        statusTv.setVisibility(View.GONE);
+        statusTv.setPadding(dp(4), dp(6), dp(4), 0);
+        statusTv.setLineSpacing(dp(3), 1.1f);
+        page.addView(statusTv);
+        // Search + sort + random: 44dp tall, ~12dp breathing room above/below
+        // (chip row adds its own 1dp top margin). Fit algorithm compensates
+        // elsewhere; never squeeze this row back down.
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText search = field("搜索片名…", curQuery, false);
+        search.setBackground(strokeBg(CARD, CARD_LINE, R_PILL));
+        search.setPadding(dp(16), dp(10), dp(16), dp(10));
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                curQuery = s.toString(); gridWindowStart = 0;
+                // Debounce: regrouping 2207 items per keystroke froze typing.
+                ui.removeCallbacks(searchRefreshRunnable);
+                ui.postDelayed(searchRefreshRunnable, 300);
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(0, dp(44), 1);
+        searchLp.setMargins(0, dp(12), dp(8), dp(11));
+        searchRow.addView(search, searchLp);
+        String[] sortNames = {"最近", "片名", "年份"};
+        Button bSort = btn("排序·" + sortNames[sortMode % 3]);
+        bSort.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_PILL));
+        bSort.setTextSize(T_SMALL);
+        bSort.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(-2, dp(44));
+        sortLp.setMargins(0, dp(12), dp(8), dp(11));
+        bSort.setLayoutParams(sortLp);
+        bSort.setOnClickListener(v -> {
+            sortMode = (sortMode + 1) % 3;
+            prefs.edit().putInt("sortMode", sortMode).apply();
+            bSort.setText("排序·" + sortNames[sortMode]);
+            gridWindowStart = 0; refresh();
+        });
+        searchRow.addView(bSort);
+        Button bRandom = btn("随机");
+        bRandom.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_PILL));
+        bRandom.setTextSize(T_SMALL);
+        bRandom.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams randLp = new LinearLayout.LayoutParams(-2, dp(44));
+        randLp.setMargins(0, dp(12), 0, dp(11));
+        bRandom.setLayoutParams(randLp);
+        bRandom.setOnClickListener(v -> {
+            java.util.Set<String> dis = disabledSrcIds();
+            List<Core.Item> poolItems = new ArrayList<>();
+            for (Core.Item it : items) if (visibleItem(it, dis)) poolItems.add(it);
+            poolItems = collapse(poolItems, false);
+            if (poolItems.isEmpty()) { toast("还没有入库的影片，先扫描片源"); return; }
+            showDetail(poolItems.get(new java.util.Random().nextInt(poolItems.size())));
+        });
+        searchRow.addView(bRandom);
+        page.addView(searchRow);
+        // Category chips with counts
+        java.util.Map<String, Integer> catCounts = categoryCounts();
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (String cat : categories()) {
+            Integer n = catCounts.get(cat);
+            String catLabel = cat.equals("全部") || cat.equals("收藏") || cat.startsWith("片源：")
+                    ? cat : Core.shortCategory(cat);
+            TextView c = chip(catLabel + (n != null ? " " + n : ""), cat.equals(curCategory));
+            c.setOnClickListener(v -> {
+                curCategory = cat;
+                showHome(cat.equals("收藏") ? 1 : 0);
+            });
+            chipRow.addView(c);
+        }
+        chipScroll.addView(chipRow);
+        page.addView(chipScroll);
+        View sp2 = new View(this); page.addView(sp2, new LinearLayout.LayoutParams(-1, 0));
+        // Active genre/actor filter (from detail chips)
+        if (!filterGenre.isEmpty() || !filterActor.isEmpty()) {
+            String fl = !filterActor.isEmpty() ? "演员：" + filterActor : "类型：" + filterGenre;
+            TextView fc = chip(fl + "  ✕", true);
+            fc.setOnClickListener(v -> { filterGenre = ""; filterActor = ""; showHome(tab); });
+            LinearLayout fRow = new LinearLayout(this);
+            fRow.setOrientation(LinearLayout.HORIZONTAL);
+            fRow.addView(fc);
+            page.addView(fRow);
+        }
+        // Empty state: one calm card instead of a bare line of small text.
+        emptyTv = tv("", T_BODY, SUB);
+        emptyTv.setGravity(Gravity.CENTER);
+        emptyTv.setLineSpacing(dp(5), 1.15f);
+        emptyTv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        emptyTv.setElevation(dp(2));
+        emptyTv.setPadding(dp(20), dp(28), dp(20), dp(28));
+        LinearLayout.LayoutParams emptyLp = new LinearLayout.LayoutParams(-1, -2);
+        emptyLp.setMargins(0, dp(12), 0, dp(6));
+        emptyTv.setLayoutParams(emptyLp);
+        emptyTv.setVisibility(View.GONE);
+        page.addView(emptyTv);
+        // Rows only on the plain home view
+        homeBuilding = true;
+        if (tab == 0 && curCategory.equals("全部") && curQuery.isEmpty()
+                && filterGenre.isEmpty() && filterActor.isEmpty()) {
+            View resumeCard = resumeCard();
+            if (resumeCard != null) page.addView(resumeCard);
+            View sumCard = summaryCard();
+            if (sumCard != null) page.addView(sumCard);
+            View nfoCard = nfoBackfillCard();
+            if (nfoCard != null) page.addView(nfoCard);
+            View failCard = failedDirsCard();
+            if (failCard != null) page.addView(failCard);
+            View contRow = continueRow();
+            if (contRow != null) page.addView(contRow);
+            View recRow = recentRow();
+            if (recRow != null) page.addView(recRow);
+            View sp3 = new View(this); page.addView(sp3, new LinearLayout.LayoutParams(-1, 0));
+            homeSpacers = new View[]{sp1, sp2, sp3};
+            homeAllHeader = sectionHeader("▦ 全部影片", catCounts.getOrDefault("全部", 0));
+            page.addView(homeAllHeader);
+        } else if (tab == 1) {
+            page.addView(sectionHeader("★ 我的收藏", catCounts.getOrDefault("收藏", 0)));
+        }
+        homeBuilding = false;
+        grid = new GridView(this);
+        grid.setNumColumns(gridCols()); grid.setHorizontalSpacing(dp(10)); grid.setVerticalSpacing(dp(10));
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(0x00000000));
+        grid.setVerticalScrollBarEnabled(false);
+        adapter = new BaseAdapter() {
+            public int getCount() {
+                return Core.gridWindowEnd(shown.size(), gridWindowStart,
+                        Core.GRID_WINDOW) - gridWindowStart;
+            }
+            public Object getItem(int i) { return shown.get(gridWindowStart + i); }
+            public long getItemId(int i) { return gridWindowStart + i; }
+            public View getView(int i, View cv, ViewGroup parent) {
+                LinearLayout cell; ImageView iv; TextView tt, sub, badge, wBadge, nBadge, cBadge;
+                if (cv == null) {
+                    cell = new LinearLayout(MainActivity.this);
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
+                    cell.setElevation(dp(2));
+                    cell.setPadding(dp(8), dp(7), dp(8), dp(7));
+                    FrameLayout frame = new FrameLayout(MainActivity.this);
+                    iv = new ImageView(MainActivity.this);
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setBackgroundColor(CARD2);
+                    int w = posterW();
+                    iv.setLayoutParams(new FrameLayout.LayoutParams(w, w * 3 / 2 + gridPosterDeltaPx));
+                    roundClip(iv, R_POSTER);
+                    frame.addView(iv);
+                    badge = tv("★", T_BODY, STAR);
+                    badge.setBackground(roundBg(BADGE_BG, R_PILL));
+                    badge.setPadding(dp(6), dp(1), dp(6), dp(1));
+                    FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2,
+                            Gravity.TOP | Gravity.END);
+                    blp.setMargins(0, dp(6), dp(6), 0);
+                    frame.addView(badge, blp);
+                    wBadge = tv("已看", T_CAPTION, Color.WHITE);
+                    wBadge.setBackground(roundBg(0xB3000000, R_PILL));
+                    wBadge.setPadding(dp(6), dp(1), dp(6), dp(1));
+                    FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(-2, -2,
+                            Gravity.BOTTOM | Gravity.END);
+                    wlp.setMargins(0, 0, dp(6), dp(6));
+                    frame.addView(wBadge, wlp);
+                    nBadge = newBadge();
+                    frame.addView(nBadge);
+                    cBadge = countBadge("");
+                    frame.addView(cBadge);
+                    cell.addView(frame);
+                    tt = tv("", T_SMALL, TXT); tt.setMaxLines(1);
+                    tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    tt.setPadding(0, dp(4), 0, 0);
+                    sub = tv("", T_CAPTION, SUB); sub.setMaxLines(1);
+                    sub.setPadding(0, dp(1), 0, 0);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(tt); cell.addView(sub);
+                    cell.setTag(new Object[]{iv, tt, sub, badge, wBadge, nBadge, cBadge});
+                } else {
+                    cell = (LinearLayout) cv;
+                    Object[] o = (Object[]) cell.getTag();
+                    iv = (ImageView) o[0]; tt = (TextView) o[1];
+                    sub = (TextView) o[2]; badge = (TextView) o[3]; wBadge = (TextView) o[4]; nBadge = (TextView) o[5]; cBadge = (TextView) o[6];
+                }
+                Core.Item it = shown.get(gridWindowStart + i);
+                int pw = posterW();
+                iv.setLayoutParams(new FrameLayout.LayoutParams(pw, pw * 3 / 2 + gridPosterDeltaPx));
+                tt.setText(it.title);
+                sub.setText((it.year.isEmpty() ? "" : it.year + " · ") + Core.shortCategory(it.category));
+                String gb = badgeByUrl.get(it.videoUrl);
+                cBadge.setText(gb == null ? "" : gb);
+                cBadge.setVisibility(gb == null || gb.isEmpty() ? View.GONE : View.VISIBLE);
+                badge.setVisibility(isFav(it) ? View.VISIBLE : View.GONE);
+                wBadge.setVisibility(isWatched(it) ? View.VISIBLE : View.GONE);
+                placeNewBadge(nBadge, isFav(it));
+                nBadge.setVisibility(isNew(it) || newGroupUrls.contains(it.videoUrl) ? View.VISIBLE : View.GONE);
+                loadPoster(it, iv);
+                return cell;
+            }
+        };
+        grid.setAdapter(adapter);
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            public void onScrollStateChanged(AbsListView v, int st) {
+                if (st == SCROLL_STATE_IDLE) scheduleRefill(100);
+            }
+            public void onScroll(AbsListView v, int f, int c, int t) {}
+        });
+        grid.setOnItemClickListener((p, v, i, id) ->
+                showDetail(shown.get(gridWindowStart + i)));
+        grid.setOnItemLongClickListener((p, v, i, id) -> {
+            toggleFav(shown.get(gridWindowStart + i)); refresh(); return true;
+        });
+        // Grid scrolls inside page: give it the remaining height
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(BG);
+        page.removeView(grid);
+        outer.addView(page);
+        gridTopSpacer = new View(this);
+        gridBottomSpacer = new View(this);
+        outer.addView(gridTopSpacer, new LinearLayout.LayoutParams(-1, 0));
+        int gridH = getResources().getDisplayMetrics().heightPixels;
+        outer.addView(grid, new LinearLayout.LayoutParams(-1, gridH));
+        outer.addView(gridBottomSpacer, new LinearLayout.LayoutParams(-1, 0));
+        grid.setClipToPadding(false);
+        grid.setPadding(dp(PAGE_PAD), dp(2), dp(PAGE_PAD), dp(16));
+        // Bottom nav sits below the scroll view (not an overlay), so a
+        // small bottom margin is enough for the last row to show fully.
+        outer.setPadding(0, 0, 0, dp(16));
+        sv.setClipToPadding(false);
+        sv.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            scheduleRefill(200);
+            maybeShiftGridWindow(y);
+        });
+        sv.addView(outer);
+        homeSv = sv;
+        setContentView(withNav(sv, tab));
+        refresh();
+        if (homeSpacers != null) sv.post(() -> fitHomeFirstScreen(fitToken, 0));
+        if (scanning && !scanStatus.isEmpty()) setStatus(scanStatus);
+    }
+
+    // v0.4.1 first-screen fit: no half card peeking above the bottom nav.
+    // Measured on the real layout (any screen height / font scale):
+    //  - 全部影片 first row must show whole: if it is cut by a modest
+    //    amount, shrink banner/row/grid poster heights to fit it;
+    //  - if it is cut by a lot (short screen), push the whole 全部影片
+    //    section below the fold instead of showing a sliver;
+    //  - if the first row fits but the second row peeks, distribute the
+    //    peek height as breathing room in the gaps above so the second
+    //    row starts exactly at the fold.
+    void fitHomeFirstScreen(int token, int pass) {
+        if (token != homeFitToken || homeSv == null || grid == null
+                || homeSpacers == null || shown.isEmpty()) return;
+        int viewport = homeSv.getHeight();
+        if (viewport <= 0 || grid.getChildCount() == 0) {
+            if (pass < 3) homeSv.post(() -> fitHomeFirstScreen(token, pass + 1));
+            return;
+        }
+        int rowH = grid.getChildAt(0).getHeight();
+        if (rowH <= 0) return;
+        gridRowPitchPx = rowH + grid.getVerticalSpacing();
+        int gridTop = homePage.getHeight()
+                + (gridTopSpacer != null ? gridTopSpacer.getHeight() : 0);
+        int firstTop = gridTop + grid.getPaddingTop();
+        int firstBottom = firstTop + rowH;
+        if (firstBottom > viewport) {
+            int deficit = firstBottom - viewport;
+            if (deficit <= dp(96) && pass < 2) {
+                // Shrink to fit the whole first row (+4dp margin).
+                int need = deficit + dp(4);
+                int gridCut = Math.min(dp(46), need / 2);
+                int hCut = Math.min(dp(46), need - gridCut);
+                int rest = need - gridCut - hCut;
+                gridPosterDeltaPx -= gridCut;
+                gridRowPitchPx = 0; // re-measure on next fit pass
+                hPosterHDp = Math.max(84, hPosterHDp - hCut / Math.max(1, dp(1)));
+                for (ImageView iv : homeHPosterIvs)
+                    iv.setLayoutParams(new FrameLayout.LayoutParams(dp(76), dp(hPosterHDp)));
+                if (homeBanner != null && rest > 0) {
+                    int cut = Math.min(dp(6), rest);
+                    homeBanner.setPadding(homeBanner.getPaddingLeft(),
+                            Math.max(dp(3), homeBanner.getPaddingTop() - cut / 2),
+                            homeBanner.getPaddingRight(),
+                            Math.max(dp(3), homeBanner.getPaddingBottom() - (cut - cut / 2)));
+                    rest -= cut;
+                }
+                layoutGridWindow();
+                if (adapter != null) adapter.notifyDataSetChanged();
+                homeSv.post(() -> fitHomeFirstScreen(token, 1));
+                return;
+            }
+            // Too short to fit: push 全部影片 section below the fold.
+            int headerTop = homeAllHeader != null ? homeAllHeader.getTop() : firstTop;
+            int push = viewport - headerTop;
+            if (push > dp(2)) distributeHomeSpacer(push);
+            return;
+        }
+        if (shown.size() > gridCols()) {
+            int secondTop = firstBottom + grid.getVerticalSpacing();
+            int peek = viewport - secondTop;
+            if (peek > dp(2)) distributeHomeSpacer(peek);
+        }
+    }
+    // Spread extra height over the three home gaps so alignment to the
+    // fold reads as breathing room, not one big blank block.
+    void distributeHomeSpacer(int totalPx) {
+        if (homeSpacers == null || totalPx <= 0) return;
+        int[] weights = {1, 1, 2};
+        int done = 0;
+        for (int i = 0; i < homeSpacers.length; i++) {
+            int h = i == homeSpacers.length - 1 ? totalPx - done
+                    : totalPx * weights[i] / 4;
+            done += h;
+            View sp = homeSpacers[i];
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) sp.getLayoutParams();
+            lp.height = Math.max(0, lp.height + h);
+            sp.setLayoutParams(lp);
+        }
+    }
+    // ---------- 播放跳过 / 列数 / 隐私锁 settings (v0.4.4) ----------
+    boolean pinEnabled() {
+        return prefs.getBoolean("pinOn", false)
+                && !prefs.getString("pinHash", "").isEmpty();
+    }
+    void checkOutroSkip() {
+        if (playing == null || player == null || !playerReady || outroTriggered)
+            return;
+        try {
+            if (!player.isPlaying()) return;
+            long pos = player.getCurrentPosition();
+            long dur = player.getDuration();
+            if (!Core.shouldSkipOutro(
+                    prefs.getBoolean("skipOutroOn", false) && !skipTempOff,
+                    prefs.getInt("skipOutroSec", 0), pos, dur, outroTriggered))
+                return;
+            outroTriggered = true;
+            Core.Item cur = playing;
+            prefs.edit().remove("pos_" + md5(cur.videoUrl))
+                    .putBoolean("watched_" + md5(cur.videoUrl), true).apply();
+            Core.Item nx = sleepAtEnd ? null : nextItem(cur);
+            if (nx != null) {
+                toast("已跳过片尾，下一集");
+                long npos = prefs.getLong("pos_" + md5(nx.videoUrl), 0);
+                switchTo(nx, npos > 5000 ? npos : 0);
+            } else {
+                player.pause();
+                toast(sleepAtEnd ? "已跳过片尾（睡眠定时）" : "已跳过片尾，没有下一集了");
+                updatePlayUi();
+                setControlsVisible(true);
+            }
+        } catch (Exception ignored) {}
+    }
+    LinearLayout playSkipCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("播放与海报墙");
+        t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
+        Button bIntro = btn("");
+        Button bOutro = btn("");
+        Button bCols = btn("");
+        Runnable upd = () -> {
+            bIntro.setText("跳过片头：" + (prefs.getBoolean("skipIntroOn", false)
+                    ? "开（" + prefs.getInt("skipIntroSec", 0) + " 秒）" : "关")
+                    + " · 点按开关");
+            bOutro.setText("跳过片尾：" + (prefs.getBoolean("skipOutroOn", false)
+                    ? "开（最后 " + prefs.getInt("skipOutroSec", 0) + " 秒）" : "关")
+                    + " · 点按开关");
+            bCols.setText("海报墙列数：" + gridCols() + " 列 · 点按切换 2/3/4");
+        };
+        for (Button b : new Button[]{bIntro, bOutro, bCols})
+            b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bIntro.setOnClickListener(v -> {
+            prefs.edit().putBoolean("skipIntroOn",
+                    !prefs.getBoolean("skipIntroOn", false)).apply();
+            upd.run();
+        });
+        bOutro.setOnClickListener(v -> {
+            prefs.edit().putBoolean("skipOutroOn",
+                    !prefs.getBoolean("skipOutroOn", false)).apply();
+            upd.run();
+        });
+        bCols.setOnClickListener(v -> {
+            int next = gridCols() >= 4 ? 2 : gridCols() + 1;
+            prefs.edit().putInt("gridCols", next).apply();
+            upd.run();
+            toast("海报墙 " + next + " 列，首页/收藏生效");
+        });
+        card.addView(bIntro);
+        card.addView(bOutro);
+        LinearLayout secRow = new LinearLayout(this);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText introSec = field("片头秒数",
+                String.valueOf(prefs.getInt("skipIntroSec", 0)), false);
+        introSec.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText outroSec = field("片尾秒数",
+                String.valueOf(prefs.getInt("skipOutroSec", 0)), false);
+        outroSec.setInputType(InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(FIELD_H), 1);
+        half.setMargins(0, dp(4), dp(8), dp(4));
+        introSec.setLayoutParams(half);
+        LinearLayout.LayoutParams half2 = new LinearLayout.LayoutParams(0, dp(FIELD_H), 1);
+        half2.setMargins(0, dp(4), 0, dp(4));
+        outroSec.setLayoutParams(half2);
+        secRow.addView(introSec); secRow.addView(outroSec);
+        card.addView(secRow);
+        Button bSaveSec = btn("保存片头/片尾秒数");
+        bSaveSec.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bSaveSec.setOnClickListener(v -> {
+            int a = parseSec(introSec.getText().toString());
+            int b = parseSec(outroSec.getText().toString());
+            prefs.edit().putInt("skipIntroSec", a).putInt("skipOutroSec", b).apply();
+            upd.run();
+            toast("已保存：片头 " + a + " 秒 · 片尾 " + b + " 秒");
+        });
+        card.addView(bSaveSec);
+        card.addView(bCols);
+        TextView tip = tv("默认关闭，设好秒数再打开开关；续播已过片头不会重复跳，"
+                + "播放页「更多」里可临时开关。", T_SMALL, SUB);
+        tip.setPadding(dp(2), dp(6), dp(2), 0);
+        card.addView(tip);
+        upd.run();
+        return card;
+    }
+    int parseSec(String s) {
+        try {
+            int v = Integer.parseInt(s.trim());
+            return Math.max(0, Math.min(3600, v));
+        } catch (Exception e) { return 0; }
+    }
+    LinearLayout privacyCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("隐私锁");
+        t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
+        TextView st = tv(pinEnabled()
+                ? "已开启：冷启动、切后台 1 分钟后回前台需输 PIN"
+                : "未开启", T_SMALL, SUB);
+        card.addView(st);
+        if (!pinEnabled()) {
+            Button bOn = btn("开启隐私锁（设 4-6 位 PIN）");
+            bOn.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bOn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("开启隐私锁")
+                    .setMessage("忘记 PIN 只能清除应用数据才能进，"
+                            + "会丢片源设置和已扫索引。确定开启？")
+                    .setPositiveButton("确定", (d, w) -> setPinFlow())
+                    .setNegativeButton("取消", null)
+                    .show());
+            card.addView(bOn);
+        } else {
+            Button bChange = btn("修改 PIN（需验旧 PIN）");
+            bChange.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bChange.setOnClickListener(v -> pinPrompt("验证旧 PIN", pin -> {
+                if (verifyPinInput(pin)) setPinFlow();
+                else toast("PIN 不对");
+            }));
+            card.addView(bChange);
+            Button bOff = btn("关闭隐私锁（需验 PIN）");
+            bOff.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bOff.setOnClickListener(v -> pinPrompt("验证 PIN", pin -> {
+                if (verifyPinInput(pin)) {
+                    prefs.edit().putBoolean("pinOn", false)
+                            .remove("pinHash").remove("pinSalt").apply();
+                    toast("隐私锁已关闭");
+                    showSettingsPage();
+                } else toast("PIN 不对");
+            }));
+            card.addView(bOff);
+        }
+        return card;
+    }
+    boolean verifyPinInput(String pin) {
+        return Core.verifyPin(pin, prefs.getString("pinSalt", ""),
+                prefs.getString("pinHash", ""));
+    }
+    void setPinFlow() {
+        pinPrompt("设置 PIN（4-6 位数字）", pin1 -> {
+            if (!Core.validPin(pin1)) { toast("PIN 要 4-6 位数字"); return; }
+            pinPrompt("再输一次确认", pin2 -> {
+                if (!pin1.equals(pin2)) { toast("两次 PIN 不一致"); return; }
+                byte[] salt = new byte[16];
+                new java.security.SecureRandom().nextBytes(salt);
+                StringBuilder sb = new StringBuilder();
+                for (byte b : salt) sb.append(String.format("%02x", b & 0xFF));
+                prefs.edit().putBoolean("pinOn", true)
+                        .putString("pinSalt", sb.toString())
+                        .putString("pinHash", Core.pinHash(pin1, sb.toString()))
+                        .apply();
+                toast("隐私锁已开启");
+                showSettingsPage();
+            });
+        });
+    }
+    void pinPrompt(String title, java.util.function.Consumer<String> cb) {
+        EditText e = field("PIN", "", true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setPadding(dp(20), dp(12), dp(20), dp(4));
+        wrap.addView(e);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(title).setView(wrap)
+                .setPositiveButton("确定", (d, w) -> cb.accept(e.getText().toString().trim()))
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
+    }
+    void showLockScreen() {
+        stopVideo();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(BG);
+        root.setPadding(dp(36), dp(24), dp(36), dp(24));
+        TextView t = tv("高达放映厅", T_TITLE, TXT);
+        t.getPaint().setFakeBoldText(true);
+        t.setGravity(Gravity.CENTER);
+        root.addView(t);
+        TextView sub = tv("输入 PIN 解锁", T_SMALL, SUB);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, dp(8), 0, dp(18));
+        root.addView(sub);
+        EditText e = field("PIN", "", true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        e.setGravity(Gravity.CENTER);
+        root.addView(e);
+        Button b = btnPrimary("解锁");
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY));
+        blp.setMargins(0, dp(14), 0, 0);
+        b.setLayoutParams(blp);
+        b.setOnClickListener(v -> {
+            if (verifyPinInput(e.getText().toString().trim())) {
+                locked = false;
+                backgroundAt = 0;
+                showHome(curTab == 1 ? 1 : 0);
+            } else {
+                e.setText("");
+                toast("PIN 不对");
+            }
+        });
+        root.addView(b);
+        TextView tip = tv("忘记 PIN 只能在系统设置里清除应用数据，"
+                + "会丢片源设置和已扫索引。", T_CAPTION, FAINT);
+        tip.setGravity(Gravity.CENTER);
+        tip.setPadding(0, dp(16), 0, 0);
+        root.addView(tip);
+        setContentView(root);
+    }
+
+
+    // ---------- In-app update via GitHub Releases (v0.4.15) ----------
+    View updateCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("软件更新");
+        t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
+        TextView sub = tv("当前版本 v" + APP_VERSION
+                + "。新版发在 GitHub，点检查更新就能下载覆盖安装，"
+                + "设置、已扫索引、收藏和进度都保留。", T_SMALL, SUB);
+        sub.setLineSpacing(dp(3), 1.1f);
+        sub.setPadding(dp(2), 0, dp(2), dp(8));
+        card.addView(sub);
+        final TextView status = tv(updateStatus, T_SMALL, SUB);
+        updateStatusTv = status;
+        status.setLineSpacing(dp(3), 1.1f);
+        status.setPadding(dp(2), 0, dp(2), dp(8));
+        status.setTextIsSelectable(true);
+        status.setVisibility(updateStatus.isEmpty() ? View.GONE : View.VISIBLE);
+        card.addView(status);
+        Button bCheck = btn(updateBusy ? "处理中…" : "⟳ 检查更新");
+        bCheck.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bCheck.setEnabled(!updateBusy);
+        bCheck.setOnClickListener(v -> checkUpdate());
+        card.addView(bCheck);
+        if (pendingRelease != null && !updateBusy) {
+            Button bDl = btnPrimary("⬇ 下载并安装 v"
+                    + pendingRelease.tag.replaceFirst("^[vV]", ""));
+            bDl.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+            bDl.setOnClickListener(v -> downloadAndInstall(pendingRelease));
+            card.addView(bDl);
+        }
+        Button bCopy = btn("复制下载页链接");
+        bCopy.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bCopy.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("update", UPDATE_PAGE));
+                toast("下载页链接已复制");
+            }
+        });
+        card.addView(bCopy);
+        TextView link = tv(UPDATE_PAGE, T_CAPTION, FAINT);
+        link.setPadding(dp(2), dp(6), dp(2), 0);
+        link.setTextIsSelectable(true);
+        card.addView(link);
+        return card;
+    }
+    void setUpdateStatus(String msg) { setUpdateStatus(msg, false); }
+    // rebuild=true when buttons must change (busy/new-version state);
+    // plain status/progress updates only touch the TextView so the
+    // settings scroll position survives.
+    void setUpdateStatus(String msg, boolean rebuild) {
+        updateStatus = msg;
+        ui.post(() -> {
+            if (rebuild) { if (curTab == 3) showSettingsPage(); }
+            else if (updateStatusTv != null && updateStatusTv.isAttachedToWindow()) {
+                updateStatusTv.setText(updateStatus);
+                updateStatusTv.setVisibility(
+                        updateStatus.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        });
+    }
+    void checkUpdate() {
+        if (updateBusy) return;
+        updateBusy = true;
+        setUpdateStatus("正在检查更新…", true);
+        pool.execute(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection)
+                        new URL(UPDATE_API).openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(15000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "GaodaPosterWall/" + APP_VERSION);
+                int code = c.getResponseCode();
+                if (code != 200) {
+                    updateBusy = false;
+                    setUpdateStatus(Core.updateHttpErrorText(code)
+                            + "\n也可以复制下面的下载页链接，浏览器打开手动下载。", true);
+                    return;
+                }
+                String json = readAll(c.getInputStream(), 2_000_000);
+                Core.ReleaseInfo r = Core.parseReleaseJson(json);
+                updateBusy = false;
+                if (r == null) {
+                    setUpdateStatus("没读懂 GitHub 的返回，稍后再试，"
+                            + "或复制下载页链接手动下载。", true);
+                    return;
+                }
+                if (!Core.isNewerVersion(APP_VERSION, r.tag)) {
+                    pendingRelease = null;
+                    setUpdateStatus("已是最新版 v" + APP_VERSION
+                            + "（GitHub 最新 " + r.tag + "）。", true);
+                    return;
+                }
+                if (r.apkUrl.isEmpty()) {
+                    pendingRelease = null;
+                    setUpdateStatus("有新版 " + r.tag + "，但没找到 APK 附件，"
+                            + "复制下载页链接手动看看。", true);
+                    return;
+                }
+                pendingRelease = r;
+                String notes = r.notes.isEmpty() ? "" : "\n更新说明：\n" + r.notes;
+                if (notes.length() > 600) notes = notes.substring(0, 600) + "…";
+                setUpdateStatus("有新版 " + r.tag
+                        + (r.apkSize > 0 ? "（" + fmtBytes(r.apkSize) + "）" : "")
+                        + "，点「下载并安装」。" + notes, true);
+            } catch (Exception e) {
+                updateBusy = false;
+                setUpdateStatus("检查更新失败：连不上 GitHub（国内直连可能慢）。"
+                        + "\n复制下面的下载页链接，浏览器打开手动下载也行。", true);
+            }
+        });
+    }
+    void downloadAndInstall(Core.ReleaseInfo r) {
+        if (updateBusy || r == null || r.apkUrl.isEmpty()) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            toast("先允许本应用安装未知应用，再回来点下载");
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                toast("打开系统设置失败，请手动允许安装未知应用");
+            }
+            return;
+        }
+        updateBusy = true;
+        setUpdateStatus("正在下载 " + r.tag + "…", true);
+        pool.execute(() -> {
+            File part = null;
+            try {
+                String url = r.apkUrl;
+                HttpURLConnection c = null;
+                for (int hop = 0; hop < 6; hop++) {
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(15000); c.setReadTimeout(30000);
+                    c.setInstanceFollowRedirects(false);
+                    c.setRequestProperty("User-Agent",
+                            "GaodaPosterWall/" + APP_VERSION);
+                    int code = c.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303
+                            || code == 307 || code == 308) {
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc == null || loc.isEmpty())
+                            throw new java.io.IOException("redirect without location");
+                        url = new URL(new URL(url), loc).toString();
+                        continue;
+                    }
+                    if (code != 200)
+                        throw new java.io.IOException("HTTP " + code);
+                    break;
+                }
+                if (c == null) throw new java.io.IOException("no connection");
+                long total = c.getContentLengthLong();
+                if (total <= 0) total = r.apkSize;
+                File dir = ApkProvider.updateDir(this);
+                String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
+                File out = new File(dir, "gaoda-poster-wall-" + safeTag + ".apk");
+                part = new File(dir, out.getName() + ".part");
+                long done = 0; long lastUi = 0;
+                try (InputStream in = c.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(part)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                        done += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastUi > 400) {
+                            lastUi = now;
+                            final long d = done, tt = total;
+                            setUpdateStatus("正在下载 " + r.tag + "："
+                                    + fmtBytes(d)
+                                    + (tt > 0 ? " / " + fmtBytes(tt)
+                                            + "（" + (d * 100 / tt) + "%）" : ""));
+                        }
+                    }
+                }
+                if (done <= 0 || part.length() <= 0)
+                    throw new java.io.IOException("empty download");
+                if (total > 0 && done != total)
+                    throw new java.io.IOException(
+                            "size mismatch " + done + "/" + total);
+                // APK is a zip: first two bytes must be 'P','K'.
+                try (FileInputStream fis = new FileInputStream(part)) {
+                    if (fis.read() != 'P' || fis.read() != 'K')
+                        throw new java.io.IOException("not an apk");
+                }
+                if (out.exists()) out.delete();
+                if (!part.renameTo(out))
+                    throw new java.io.IOException("rename failed");
+                updateBusy = false;
+                setUpdateStatus("下载完成，正在拉起安装器…"
+                        + "覆盖安装保留设置和已扫库。", true);
+                ui.post(() -> {
+                    try {
+                        Intent it = new Intent(Intent.ACTION_VIEW);
+                        it.setDataAndType(ApkProvider.uriFor(out),
+                                ApkProvider.APK_MIME);
+                        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                    } catch (Exception e) {
+                        setUpdateStatus("拉起安装器失败，复制下载页链接"
+                                + "手动下载安装。", true);
+                    }
+                });
+            } catch (Exception e) {
+                if (part != null) part.delete();
+                updateBusy = false;
+                setUpdateStatus("下载失败（" + e.getMessage()
+                        + "）。国内直连 GitHub 可能慢，换个网络重试，"
+                        + "或复制下面的下载页链接手动下载。", true);
+            }
+        });
+    }
+    View watchHistoryCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("观看记录");
+        t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
+        int n = watchRecordTotal();
+        TextView sub = tv(n > 0
+                ? "有 " + n + " 条观看记录（播放进度 / 继续观看 / 已看标记）。"
+                        + "首页「继续观看」长按卡片也能单条移除，详情页也能删本片记录。"
+                : "还没有观看记录。播放过的影片会在这里计数，"
+                        + "首页「继续观看」长按卡片可单条移除。",
+                T_SMALL, SUB);
+        sub.setLineSpacing(dp(3), 1.1f);
+        sub.setPadding(dp(2), 0, dp(2), dp(8));
+        card.addView(sub);
+        Button bClear = btn("清空观看记录");
+        bClear.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bClear.setEnabled(n > 0);
+        bClear.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("清空观看记录？")
+                .setMessage("将删除全部 " + watchRecordTotal()
+                        + " 条播放进度、继续观看和已看标记。\n"
+                        + "收藏、已入库影片和海报缓存不会删。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", (d, w) -> {
+                    SharedPreferences.Editor ed = prefs.edit();
+                    for (String k : new ArrayList<>(prefs.getAll().keySet()))
+                        if (Core.isWatchRecordKey(k)) ed.remove(k);
+                    ed.apply();
+                    toast("观看记录已清空");
+                    showSettingsPage();
+                })
+                .show());
+        card.addView(bClear);
+        return card;
+    }
+    // Settings tab: version, scan/demo shortcuts, about.
+    void showSettingsPage() {
+        stopVideo();
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        TextView h = tv("设置", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
+        root.addView(h);
+        LinearLayout about = cardBox();
+        TextView aboutT = tv("高达放映厅", T_SECTION, TXT);
+        aboutT.getPaint().setFakeBoldText(true);
+        aboutT.setPadding(0, 0, 0, dp(4));
+        about.addView(aboutT);
+        about.addView(tv("版本 v" + APP_VERSION + " · 手搓原型", T_SMALL, SUB));
+        int total = items.size();
+        about.addView(tv("已入库 " + total + " 部 · 片源 " + loadSources().size() + " 个", T_SMALL, SUB));
+        TextView aboutSub = tv("海报用你自己的 poster.jpg，简介读 .nfo，密码只存在本机。", T_SMALL, SUB);
+        aboutSub.setLineSpacing(dp(3), 1.1f);
+        aboutSub.setPadding(0, dp(2), 0, 0);
+        about.addView(aboutSub);
+        root.addView(about);
+        root.addView(updateCard());
+        LinearLayout ops = cardBox();
+        TextView opsT = sectionTitle("常用操作"); opsT.setPadding(dp(2), 0, 0, dp(8)); ops.addView(opsT);
+        CheckpointState ckState = scanning ? null : loadCheckpointState();
+        boolean canResume = ckState != null && ckState.cp != null
+                && ckState.invalidReason.isEmpty();
+        Button bScan = btnPrimary(scanning ? "■ 停止扫描"
+                : canResume ? "▶ 继续上次扫描" : "⟳ 重新扫描");
+        bScan.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        bScan.setOnClickListener(v -> {
+            if (scanning) { requestStopScan(); showSettingsPage(); }
+            else if (canResume) { demoMode = false; showHome(0); resumeCheckpoint(); }
+            else { demoMode = false; showHome(0); startScan(); }
+        });
+        ops.addView(bScan);
+        Button bSrc = btn("▦ 管理片源");
+        bSrc.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bSrc.setOnClickListener(v -> showSettings());
+        ops.addView(bSrc);
+        Button bDemo = btn("✦ 演示海报墙");
+        bDemo.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bDemo.setOnClickListener(v -> { demoMode = true; items = demoItems(); curCategory = "全部"; showHome(0); });
+        ops.addView(bDemo);
+        root.addView(ops);
+        View sumCard = summaryCard();
+        if (sumCard != null) root.addView(sumCard);
+        View nfoCard = nfoBackfillCard();
+        if (nfoCard != null) root.addView(nfoCard);
+        View failCard = failedDirsCard();
+        if (failCard != null) root.addView(failCard);
+        root.addView(watchHistoryCard());
+        LinearLayout maint = cardBox();
+        TextView maintT = sectionTitle("缓存与扫描"); maintT.setPadding(dp(2), 0, 0, dp(8)); maint.addView(maintT);
+        TextView cacheTv = tv("海报缓存 " + fmtBytes(posterCacheBytes()), T_SMALL, SUB);
+        maint.addView(cacheTv);
+        Button bClear = btn("清理海报缓存");
+        bClear.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bClear.setOnClickListener(v -> {
+            int n = 0;
+            File[] fs = getCacheDir().listFiles();
+            if (fs != null) for (File f : fs)
+                if (f.getName().startsWith("p_") && f.delete()) n++;
+            memCache.evictAll();
+            synchronized (placeholderCache) { placeholderCache.clear(); }
+            posterFailAt.clear();
+            cacheTv.setText("海报缓存 " + fmtBytes(posterCacheBytes()));
+            toast("已清理 " + n + " 张海报缓存");
+        });
+        maint.addView(bClear);
+        Button bSpeed = btn("");
+        bSpeed.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        Runnable updSpeed = () -> bSpeed.setText("扫描速度："
+                + (scanSpeed() == 1
+                        ? "正常（推荐 · 先试一次递归列全库，不行自适应并发，未变影片跳过简介）"
+                        : "稳妥（串行慢扫，防 115 封控优先）")
+                + " · 点按切换");
+        updSpeed.run();
+        bSpeed.setOnClickListener(v -> {
+            prefs.edit().putInt("scanSpeed", scanSpeed() == 1 ? 0 : 1).apply();
+            updSpeed.run();
+        });
+        maint.addView(bSpeed);
+        TextView bgTip = tv("扫描在后台也能继续：切到其他应用或息屏都会接着扫，"
+                + "进度看通知栏，扫完会通知你；通知里和应用里都能停止。"
+                + "\n更新应用或进程被杀后，回首页可从断点继续扫描，不从头来。"
+                + "\n一加省电策略较严：若后台扫被杀，请在系统设置里允许本应用"
+                + "自启动，并把电池优化设为不优化/允许后台运行。", T_SMALL, SUB);
+        bgTip.setLineSpacing(dp(3), 1.1f);
+        bgTip.setPadding(dp(2), dp(8), dp(2), 0);
+        maint.addView(bgTip);
+        root.addView(maint);
+        root.addView(playSkipCard());
+        root.addView(privacyCard());
+        LinearLayout tips = cardBox();
+        TextView tipsT = sectionTitle("播放小贴士"); tipsT.setPadding(dp(2), 0, 0, dp(8)); tips.addView(tipsT);
+        TextView tipsTv = tv("左右滑动快退/快进 · 双击左/右 -10/+10 秒"
+                + "\n长按 2× 倍速 · 左半屏上下滑亮度 · 右半屏上下滑音量"
+                + "\n海报墙长按海报 = 收藏 / 取消收藏", T_SMALL, SUB);
+        tipsTv.setLineSpacing(dp(5), 1.15f);
+        tips.addView(tipsTv);
+        root.addView(tips);
+        statusTv = tv("", T_SMALL, SUB); root.addView(statusTv);
+        setContentView(withNav(sv, 3));
+    }
+    java.util.Map<String, Integer> categoryCounts() {
+        // Merged-card counts from the once-built group cache; collapse()
+        // here re-ran badge/group work on every home build (v0.4.9).
+        java.util.Map<String, Integer> m = new HashMap<>();
+        java.util.Set<String> disabled = disabledSrcIds();
+        List<Core.Item> vis = new ArrayList<>();
+        for (Core.Item it : items) if (visibleItem(it, disabled)) vis.add(it);
+        Map<Core.Item, String> keys = resolvedKeysFor(vis);
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
+        int fav = 0, total = 0;
+        for (Core.Item it : vis) {
+            String gk = keys.get(it);
+            if (gk == null) gk = Core.groupKey(it);
+            if (!seenKeys.add(gk)) continue;
+            total++;
+            List<Core.Item> grp = groupsByKey == null ? null : groupsByKey.get(gk);
+            boolean anyFav = isFav(it);
+            if (!anyFav && grp != null)
+                for (Core.Item x : grp) if (isFav(x)) { anyFav = true; break; }
+            if (anyFav) fav++;
+            m.merge(it.category, 1, Integer::sum);
+            if (!it.srcName.isEmpty()) m.merge("片源：" + it.srcName, 1, Integer::sum);
+        }
+        m.put("全部", total); m.put("收藏", fav);
+        return m;
+    }
+    List<String> categories() {
+        java.util.LinkedHashSet<String> cats = new java.util.LinkedHashSet<>();
+        java.util.Set<String> disabled = disabledSrcIds();
+        java.util.LinkedHashSet<String> srcs = new java.util.LinkedHashSet<>();
+        for (Core.Item it : items) if (visibleItem(it, disabled)) {
+            if (!it.srcName.isEmpty()) srcs.add(it.srcName);
+            cats.add(it.category);
+        }
+        List<String> c = new ArrayList<>();
+        c.add("全部"); c.add("收藏");
+        if (srcs.size() > 1) for (String src : srcs) c.add("片源：" + src);
+        c.addAll(cats);
+        return c;
+    }
+    int gridCols() { return Core.clampCols(prefs.getInt("gridCols", 3)); }
+    // Exact poster width: screen - page margins - gaps - cell padding, /cols.
+    int posterW() {
+        int cols = gridCols();
+        int cellW = (getResources().getDisplayMetrics().widthPixels
+                - dp(PAGE_PAD * 2) - dp(10 * (cols - 1))) / cols;
+        return cellW - dp(16);
+    }
+    int parseYear(String y) {
+        try { return Integer.parseInt(y.trim()); } catch (Exception e) { return 0; }
+    }
+    // Estimated grid row pitch (cell height + spacing). Refined from the
+    // measured first cell after layout so spacer math does not drift.
+    int gridRowPitch() {
+        if (gridRowPitchPx > 0) return gridRowPitchPx;
+        int w = posterW();
+        return w * 3 / 2 + gridPosterDeltaPx + dp(58) + dp(10);
+    }
+    // Size the bound window + spacers. Total scroll height stays the
+    // full library height; only GRID_WINDOW cards exist as views.
+    void layoutGridWindow() {
+        if (grid == null) return;
+        int cols = gridCols();
+        gridWindowStart = Core.clampGridWindowStart(
+                shown.size(), cols, Core.GRID_WINDOW, gridWindowStart);
+        int end = Core.gridWindowEnd(shown.size(), gridWindowStart, Core.GRID_WINDOW);
+        int pitch = gridRowPitch();
+        int startRow = cols > 0 ? gridWindowStart / cols : 0;
+        int endRow = cols > 0 ? (end + cols - 1) / cols : 0;
+        int totalRows = cols > 0 ? (shown.size() + cols - 1) / cols : 0;
+        if (gridTopSpacer != null)
+            gridTopSpacer.setLayoutParams(new LinearLayout.LayoutParams(
+                    -1, startRow * pitch));
+        if (gridBottomSpacer != null)
+            gridBottomSpacer.setLayoutParams(new LinearLayout.LayoutParams(
+                    -1, Math.max(0, totalRows - endRow) * pitch));
+        int winRows = Math.max(0, endRow - startRow);
+        int cellH = pitch - dp(10);
+        grid.setLayoutParams(new LinearLayout.LayoutParams(-1,
+                winRows == 0 ? dp(18)
+                        : winRows * cellH + (winRows - 1) * dp(10) + dp(18)));
+    }
+    // Scroll-driven window shift with hysteresis: only rebind when the
+    // desired window moved by several rows, so steady scrolling does not
+    // rebind 60 cards per row.
+    void maybeShiftGridWindow(int scrollY) {
+        if (grid == null || homePage == null || shown.size() <= Core.GRID_WINDOW)
+            return;
+        int cols = gridCols();
+        int pitch = gridRowPitch();
+        int gridTop = homePage.getHeight() + dp(2);
+        int want = Core.gridWindowStart(shown.size(), cols, Core.GRID_WINDOW,
+                scrollY, gridTop, pitch);
+        if (Math.abs(want - gridWindowStart) < cols * 4) return;
+        gridWindowStart = want;
+        layoutGridWindow();
+        if (adapter != null) adapter.notifyDataSetChanged();
+        scheduleRefill(120);
+    }
+    void refresh() {
+        shown = new ArrayList<>();
+        java.util.Set<String> disabled = disabledSrcIds();
+        int visibleTotal = 0;
+        for (Core.Item it : items) {
+            if (!visibleItem(it, disabled)) continue;
+            visibleTotal++;
+            if (curCategory.equals("收藏")) {
+                if (!isFav(it)) continue;
+            } else if (curCategory.startsWith("片源：")) {
+                if (!it.srcName.equals(curCategory.substring(3))) continue;
+            } else if (!curCategory.equals("全部") && !it.category.equals(curCategory)) continue;
+            if (!filterGenre.isEmpty() && !Core.listContains(it.genres, filterGenre)) continue;
+            if (!filterActor.isEmpty() && !Core.listContains(it.actors, filterActor)) continue;
+            if (!curQuery.isEmpty() && !it.title.toLowerCase().contains(curQuery.toLowerCase())) continue;
+            shown.add(it);
+        }
+        if (sortMode == 1) {
+            Collections.sort(shown, (a, b) -> a.title.compareToIgnoreCase(b.title));
+        } else if (sortMode == 2) {
+            Collections.sort(shown, (a, b) -> {
+                int ya = parseYear(a.year), yb = parseYear(b.year);
+                if (ya != yb) return Integer.compare(yb, ya); // newest first, unknown last
+                return a.title.compareToIgnoreCase(b.title);
+            });
+        } else {
+            Collections.sort(shown, (a, b) -> Long.compare(b.modified, a.modified));
+        }
+        shown = collapse(shown, false);
+        if (countTv != null) {
+            java.util.Set<String> cats = new java.util.HashSet<>();
+            int newCount = 0;
+            for (Core.Item it : items) if (visibleItem(it, disabled)) {
+                cats.add(it.category);
+                if (isNew(it)) newCount++;
+            }
+            countTv.setText("入库 " + visibleTotal + " 部 · 片源 " + sourceCount()
+                    + " · 分类 " + cats.size() + (newCount > 0 ? " · 新 " + newCount : "")
+                    + (demoMode ? "（演示）" : ""));
+        }
+        layoutGridWindow();
+        if (adapter != null) adapter.notifyDataSetChanged();
+        if (emptyTv != null && emptyTv.isAttachedToWindow()) {
+            String msg = null;
+            if (shown.isEmpty() && !scanning) {
+                if (items.isEmpty())
+                    msg = "还没有入库的影片\n点下面「片源」填好 WebDAV 地址和密码，再点扫描；\n也可以先去「设置」看演示海报墙。";
+                else if (!curQuery.isEmpty())
+                    msg = "没搜到「" + curQuery + "」\n换个片名试试，或清空搜索看全部。";
+                else if (curCategory.equals("收藏"))
+                    msg = "还没有收藏\n点开一部影片点 ☆ 收藏，\n或在海报墙上长按海报。";
+                else msg = "这个分类下还没有影片\n换个分类看看，或重新扫描片源。";
+            }
+            emptyTv.setText(msg == null ? "" : msg);
+            emptyTv.setVisibility(msg == null ? View.GONE : View.VISIBLE);
+        }
+        // Grid height/spacers already set by layoutGridWindow() above:
+        // only the bound window exists as views, spacers keep the rest.
+    }
+
+    // ---------- Settings (multiple sources) ----------
+    void showSettings() { showSettings(loadSources()); }
+    void showSettings(List<Source> list, int expandIdx) {
+        srcExpanded = expandIdx;
+        showSettings(list);
+    }
+    // Sources page: fixed header (title + 全部测试/添加) and fixed save bar,
+    // cards scroll between them. Each source is folded to one compact row
+    // (name + address + test dot + 启用 + arrow); tap to expand its form.
+    void showSettings(List<Source> list) {
+        if (srcExpanded >= list.size()) srcExpanded = -1;
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BG);
+        page.setPadding(dp(PAGE_PAD), dp(8), dp(PAGE_PAD), dp(10));
+        TextView h = tv("片源", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
+        page.addView(h);
+        TextView sub = tv("启用的合并扫进海报墙 · 密码只存本机 · 点卡片展开编辑", T_CAPTION, SUB);
+        sub.setSingleLine(true);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sub.setPadding(dp(2), dp(3), dp(2), dp(8));
+        page.addView(sub);
+        List<EditText[]> fields = new ArrayList<>();
+        List<CheckBox> checks = new ArrayList<>();
+        List<Button> testBtns = new ArrayList<>();
+        List<TextView> testTvs = new ArrayList<>();
+        List<TextView> sumTvs = new ArrayList<>();
+        List<TextView> dotTvs = new ArrayList<>();
+        // Fixed action row: always findable however many sources there are.
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button bTestAll = btn("全部测试");
+        Button bAddTop = btn("＋ 添加片源");
+        LinearLayout.LayoutParams actLp1 = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+        actLp1.setMargins(0, 0, dp(4), 0);
+        LinearLayout.LayoutParams actLp2 = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+        actLp2.setMargins(dp(4), 0, 0, 0);
+        actRow.addView(bTestAll, actLp1);
+        actRow.addView(bAddTop, actLp2);
+        page.addView(actRow);
+        View srcSum = summaryCard();
+        if (srcSum != null) page.addView(srcSum);
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(0, dp(4), 0, dp(24));
+        sv.addView(root);
+        page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        for (int i = 0; i < list.size(); i++) {
+            Source src = list.get(i);
+            boolean expanded = i == srcExpanded;
+            LinearLayout card = cardBox();
+            card.setPadding(dp(CARD_PAD), dp(12), dp(CARD_PAD), dp(12));
+            // Folded summary row (always visible)
+            LinearLayout headRow = new LinearLayout(this);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
+            String lastMsg = srcTestMsg.get(src.id);
+            Integer lastColor = srcTestColor.get(src.id);
+            TextView dot = tv("●", T_NAV, lastColor != null ? lastColor : DOT_OFF);
+            dot.setPadding(0, 0, dp(8), 0);
+            headRow.addView(dot);
+            dotTvs.add(dot);
+            LinearLayout headCol = new LinearLayout(this);
+            headCol.setOrientation(LinearLayout.VERTICAL);
+            TextView head = tv(src.name, T_SECTION, TXT);
+            head.getPaint().setFakeBoldText(true);
+            head.setSingleLine(true);
+            head.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            headCol.addView(head);
+            TextView addrTv = tv(src.url.trim().isEmpty()
+                    ? "还没填地址" : Core.decodePath(src.url.trim()), T_CAPTION, SUB);
+            addrTv.setSingleLine(true);
+            addrTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            addrTv.setPadding(0, dp(2), 0, 0);
+            headCol.addView(addrTv);
+            TextView sumTv = tv(lastMsg == null ? "" : lastMsg, T_CAPTION,
+                    lastColor != null ? lastColor : SUB);
+            sumTv.setSingleLine(true);
+            sumTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            sumTv.setPadding(0, dp(2), 0, 0);
+            sumTv.setVisibility(lastMsg == null || lastMsg.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+            headCol.addView(sumTv);
+            sumTvs.add(sumTv);
+            headRow.addView(headCol, new LinearLayout.LayoutParams(0, -2, 1));
+            CheckBox eEn = new CheckBox(this);
+            eEn.setText("启用");
+            eEn.setTextColor(TXT); eEn.setTextSize(T_SMALL);
+            eEn.setChecked(src.enabled);
+            eEn.setPadding(dp(2), 0, 0, 0);
+            headRow.addView(eEn);
+            checks.add(eEn);
+            TextView arrow = tv(expanded ? "▾" : "▸", T_SECTION, SUB);
+            arrow.setPadding(dp(6), 0, dp(2), 0);
+            headRow.addView(arrow);
+            headRow.setBackground(stateBg(0x00000000, CARD2, R_BTN));
+            headRow.setPadding(dp(6), dp(4), dp(2), dp(4));
+            card.addView(headRow);
+            final int sidx = i;
+            headRow.setOnClickListener(v -> {
+                List<Source> cur = collectSources(list, fields, checks);
+                showSettings(cur, srcExpanded == sidx ? -1 : sidx);
+            });
+            // Expanded edit form (views always exist so collect/test-all work folded)
+            LinearLayout form = new LinearLayout(this);
+            form.setOrientation(LinearLayout.VERTICAL);
+            form.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            form.addView(label("名称（可空，默认片源" + (i + 1) + "）"));
+            EditText eName = field("片源" + (i + 1), src.name, false); form.addView(eName);
+            form.addView(label("地址（CD2 的 WebDAV）"));
+            EditText eUrl = field("http://127.0.0.1:29798/dav", src.url, false); form.addView(eUrl);
+            form.addView(label("用户名"));
+            EditText eUser = field("DAV 用户名", src.user, false); form.addView(eUser);
+            form.addView(label("密码（CD2 的 DAV 密码）"));
+            EditText ePass = field("填 DAV 密码", src.pass, true);
+            ePass.setPadding(dp(12), dp(8), dp(66), dp(8));
+            FrameLayout passWrap = new FrameLayout(this);
+            passWrap.addView(ePass, new FrameLayout.LayoutParams(-1, dp(FIELD_H)));
+            Button bEye = btn("显示");
+            bEye.setTextSize(T_SMALL); bEye.setTextColor(btnTextColors(ACC));
+            bEye.setBackground(stateBg(0x00000000, CARD2, R_BTN));
+            bEye.setPadding(dp(6), 0, dp(6), 0);
+            FrameLayout.LayoutParams eyeLp = new FrameLayout.LayoutParams(dp(58), dp(40),
+                    Gravity.END | Gravity.CENTER_VERTICAL);
+            eyeLp.setMargins(0, 0, dp(3), 0);
+            bEye.setLayoutParams(eyeLp);
+            final boolean[] shown = {false};
+            bEye.setOnClickListener(v -> {
+                shown[0] = !shown[0];
+                int sel = ePass.getSelectionEnd();
+                ePass.setInputType(InputType.TYPE_CLASS_TEXT | (shown[0]
+                        ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                if (sel >= 0) ePass.setSelection(Math.min(sel, ePass.getText().length()));
+                bEye.setText(shown[0] ? "隐藏" : "显示");
+            });
+            passWrap.addView(bEye);
+            form.addView(passWrap);
+            fields.add(new EditText[]{eName, eUrl, eUser, ePass});
+            LinearLayout srcRow = new LinearLayout(this);
+            srcRow.setOrientation(LinearLayout.HORIZONTAL);
+            srcRow.setPadding(0, dp(8), 0, 0);
+            Button bBrowse = btn("浏览目录");
+            Button bOnly = btn("仅扫此源");
+            Button bTest = btn("测试连接");
+            bBrowse.setTextSize(T_SMALL); bOnly.setTextSize(T_SMALL); bTest.setTextSize(T_SMALL);
+            bBrowse.setOnClickListener(v -> {
+                List<Source> cur = collectSources(list, fields, checks);
+                Source one = cur.get(sidx);
+                if (one.url.trim().isEmpty()) { toast("先填这个片源的地址，再浏览目录"); return; }
+                showBrowse(cur, sidx, one.url.trim());
+            });
+            bOnly.setOnClickListener(v -> {
+                List<Source> cur = collectSources(list, fields, checks);
+                cur.get(sidx).enabled = true;
+                saveSources(cur);
+                demoMode = false; showHome(0); startScan(cur.get(sidx).id);
+            });
+            TextView testTv = tv(lastMsg == null ? "" : lastMsg, T_CAPTION,
+                    lastColor != null ? lastColor : SUB);
+            testTv.setPadding(dp(2), dp(6), dp(2), 0);
+            testTv.setVisibility(lastMsg == null || lastMsg.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+            bTest.setOnClickListener(v -> testSource(list, fields, checks, sidx,
+                    bTest, testTv, sumTv, dot, null));
+            LinearLayout.LayoutParams rLp1 = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+            rLp1.setMargins(0, 0, dp(3), 0);
+            LinearLayout.LayoutParams rLp2 = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+            rLp2.setMargins(dp(3), 0, dp(3), 0);
+            LinearLayout.LayoutParams rLp3 = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+            rLp3.setMargins(dp(3), 0, 0, 0);
+            srcRow.addView(bBrowse, rLp1);
+            srcRow.addView(bOnly, rLp2);
+            srcRow.addView(bTest, rLp3);
+            form.addView(srcRow);
+            form.addView(testTv);
+            testBtns.add(bTest);
+            testTvs.add(testTv);
+            if (list.size() > 1) {
+                LinearLayout delRow = new LinearLayout(this);
+                delRow.setOrientation(LinearLayout.HORIZONTAL);
+                delRow.setGravity(Gravity.END);
+                Button bDel = btn("删除此源");
+                bDel.setTextSize(T_SMALL);
+                bDel.setTextColor(btnTextColors(ERR));
+                bDel.setBackground(stateBg(0x00000000, CARD2, R_BTN));
+                bDel.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(40)));
+                bDel.setOnClickListener(v -> {
+                    List<Source> cur = collectSources(list, fields, checks);
+                    srcTestMsg.remove(cur.get(sidx).id);
+                    srcTestColor.remove(cur.get(sidx).id);
+                    cur.remove(sidx);
+                    showSettings(cur, -1);
+                });
+                delRow.addView(bDel);
+                form.addView(delRow);
+            }
+            card.addView(form);
+            root.addView(card);
+        }
+        bTestAll.setOnClickListener(v -> {
+            List<Integer> on = new ArrayList<>();
+            for (int i = 0; i < checks.size(); i++) if (checks.get(i).isChecked()) on.add(i);
+            if (on.isEmpty()) { toast("没有启用的片源，先勾选「启用」再测"); return; }
+            bTestAll.setEnabled(false);
+            bTestAll.setText("全部测试中…");
+            final int[] left = {on.size()};
+            for (int idx : on) {
+                testSource(list, fields, checks, idx, testBtns.get(idx),
+                        testTvs.get(idx), sumTvs.get(idx), dotTvs.get(idx), () -> {
+                    if (--left[0] <= 0) {
+                        bTestAll.setEnabled(true);
+                        bTestAll.setText("全部测试");
+                    }
+                });
+            }
+        });
+        bAddTop.setOnClickListener(v -> {
+            List<Source> cur = collectSources(list, fields, checks);
+            cur.add(new Source("s" + System.currentTimeMillis(),
+                    "片源" + (cur.size() + 1), "", "", ""));
+            showSettings(cur, cur.size() - 1); // new source opens expanded
+        });
+        Button bSave = btnPrimary("保存并扫描全部片源");
+        bSave.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        page.addView(bSave);
+        statusTv = tv("", T_CAPTION, SUB);
+        statusTv.setVisibility(View.GONE);
+        statusTv.setSingleLine(true);
+        statusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        page.addView(statusTv);
+        bSave.setOnClickListener(v -> {
+            saveSources(collectSources(list, fields, checks));
+            demoMode = false; showHome(0); startScan();
+        });
+        setContentView(withNav(page, 2));
+    }
+    List<Source> collectSources(List<Source> list, List<EditText[]> fields,
+                                 List<CheckBox> checks) {
+        List<Source> out = new ArrayList<>();
+        for (int i = 0; i < list.size() && i < fields.size(); i++) {
+            EditText[] f = fields.get(i);
+            String name = f[0].getText().toString().trim();
+            Source src = new Source(list.get(i).id,
+                    name.isEmpty() ? "片源" + (i + 1) : name,
+                    f[1].getText().toString().trim(),
+                    f[2].getText().toString().trim(),
+                    f[3].getText().toString());
+            src.enabled = i < checks.size() ? checks.get(i).isChecked() : list.get(i).enabled;
+            out.add(src);
+        }
+        return out;
+    }
+    // Show a test result in the expanded form AND the folded summary row,
+    // and remember it per source so folding/re-rendering keeps the ✓/✗.
+    void showTestResult(Source src, TextView resultTv, TextView sumTv,
+                        TextView dotTv, int color, String msg) {
+        srcTestMsg.put(src.id, msg);
+        srcTestColor.put(src.id, color);
+        resultTv.setVisibility(View.VISIBLE);
+        resultTv.setTextColor(color);
+        resultTv.setText(msg);
+        if (sumTv != null) {
+            sumTv.setVisibility(View.VISIBLE);
+            sumTv.setTextColor(color);
+            sumTv.setText(msg);
+        }
+        if (dotTv != null) dotTv.setTextColor(color);
+    }
+    // Test one source with the values currently typed in its card:
+    // one PROPFIND Depth:1, short timeout, no scan, index untouched.
+    void testSource(List<Source> list, List<EditText[]> fields, List<CheckBox> checks,
+                    int idx, Button btn, TextView resultTv, TextView sumTv,
+                    TextView dotTv, Runnable onDone) {
+        if (!btn.isEnabled()) { if (onDone != null) onDone.run(); return; }
+        Source src = collectSources(list, fields, checks).get(idx);
+        String url = src.url.trim();
+        if (url.isEmpty()) {
+            showTestResult(src, resultTv, sumTv, dotTv, ERR,
+                    "✗ 还没填地址，先填这个片源的 WebDAV 地址再测");
+            if (onDone != null) onDone.run();
+            return;
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            showTestResult(src, resultTv, sumTv, dotTv, ERR,
+                    "✗ 地址格式不对：要以 http:// 或 https:// 开头，如 http://127.0.0.1:29798/dav");
+            if (onDone != null) onDone.run();
+            return;
+        }
+        btn.setEnabled(false);
+        btn.setText("测试中…");
+        resultTv.setVisibility(View.VISIBLE);
+        resultTv.setTextColor(SUB);
+        resultTv.setText("正在连 " + Core.decodePath(url) + " …");
+        if (sumTv != null) {
+            sumTv.setVisibility(View.VISIBLE);
+            sumTv.setTextColor(SUB);
+            sumTv.setText("测试中…");
+        }
+        String base = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        pool.execute(() -> {
+            long t0 = System.currentTimeMillis();
+            String msg; int color;
+            try {
+                Core.HttpResult res = Core.propfind(Core.encodeUrl(base) + "/", authOf(src), 8000);
+                long ms = System.currentTimeMillis() - t0;
+                if (res.code >= 200 && res.code < 300) {
+                    int dirs = 0, files = 0;
+                    for (Core.Entry e : Core.parsePropfind(res.body)) {
+                        if (e.name().isEmpty() || Core.isSelfHref(e.href, base)) continue;
+                        if (e.isDir) dirs++; else files++;
+                    }
+                    color = OK;
+                    msg = "✓ 通了 · 用时 " + ms + " ms · 看到 " + dirs + " 个文件夹 / "
+                            + files + " 个文件（HTTP " + res.code + "）";
+                } else {
+                    color = ERR;
+                    msg = "✗ 不通：" + Core.errorHint(res.code);
+                }
+            } catch (Exception ex) {
+                String hint = Core.netHint(ex.getMessage());
+                color = ERR;
+                msg = "✗ 不通：" + (hint != null ? hint
+                        : (ex.getMessage() == null ? "连接失败，检查地址和 CD2 是否在运行" : ex.getMessage()));
+            }
+            String fmsg = msg; int fcolor = color;
+            ui.post(() -> {
+                showTestResult(src, resultTv, sumTv, dotTv, fcolor, fmsg);
+                btn.setEnabled(true);
+                btn.setText("测试连接");
+                if (onDone != null) onDone.run();
+            });
+        });
+    }
+    // Browse sub-folders of a source (PROPFIND), tap to go deeper, then
+    // "选当前目录" writes the path back as the source start URL.
+    void showBrowse(List<Source> list, int idx, String url) {
+        Source src = list.get(idx);
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        TextView bh = tv("浏览目录 · " + src.name, T_TITLE, TXT); bh.getPaint().setFakeBoldText(true);
+        bh.setMaxLines(1);
+        bh.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        root.addView(bh);
+        TextView curTv = tv("当前目录：" + Core.decodePath(url), T_SMALL, ACC);
+        curTv.setTextIsSelectable(true);
+        curTv.setPadding(0, dp(4), 0, dp(4));
+        root.addView(curTv);
+        TextView st = tv("正在列目录…", T_SMALL, SUB);
+        st.setPadding(dp(2), dp(6), dp(2), dp(8));
+        st.setLineSpacing(dp(3), 1.1f);
+        root.addView(st);
+        LinearLayout dirsBox = new LinearLayout(this);
+        dirsBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(dirsBox);
+        String parent = parentUrl(url);
+        if (parent != null) {
+            Button bUp = btn("↑ 上一级");
+            bUp.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bUp.setOnClickListener(v -> showBrowse(list, idx, parent));
+            root.addView(bUp);
+        }
+        Button bPick = btnPrimary("选当前目录");
+        bPick.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        bPick.setOnClickListener(v -> {
+            list.get(idx).url = url;
+            saveSources(list);
+            toast("已选：" + Core.decodePath(url));
+            showSettings(list, idx);
+        });
+        root.addView(bPick);
+        Button bBack = btn("返回片源（不改）");
+        bBack.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bBack.setOnClickListener(v -> showSettings(list, idx));
+        root.addView(bBack);
+        setContentView(sv);
+        pool.execute(() -> {
+            List<String[]> dirs = new ArrayList<>(); // {name, childUrl}
+            String err = null;
+            try {
+                Core.HttpResult res = Core.propfind(Core.encodeUrl(url) + "/", authOf(src));
+                if (res.code < 200 || res.code >= 300) err = Core.errorHint(res.code);
+                else {
+                    for (Core.Entry e : Core.parsePropfind(res.body)) {
+                        if (!e.isDir || e.name().isEmpty()) continue;
+                        if (Core.isSelfHref(e.href, url)) continue;
+                        String child = Core.joinUrl(url, e.name());
+                        boolean dup = false;
+                        for (String[] d : dirs) if (d[1].equals(child)) dup = true;
+                        if (!dup) dirs.add(new String[]{e.name(), child});
+                    }
+                    Collections.sort(dirs, (a, b) -> a[0].compareTo(b[0]));
+                }
+            } catch (Exception ex) {
+                String hint = Core.netHint(ex.getMessage());
+                err = hint != null ? hint : "列目录失败：" + ex.getMessage();
+            }
+            String ferr = err;
+            ui.post(() -> {
+                if (ferr != null) { st.setText(ferr); return; }
+                st.setText(dirs.isEmpty() ? "这个目录下没有子文件夹，可以直接选当前目录。"
+                        : "点文件夹进去，选好后点「选当前目录」：");
+                for (String[] d : dirs) {
+                    Button b = btn("▸  " + d[0]);
+                    b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+                    b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    b.setPadding(dp(14), dp(4), dp(12), dp(4));
+                    b.setOnClickListener(v -> showBrowse(list, idx, d[1]));
+                    dirsBox.addView(b);
+                }
+            });
+        });
+    }
+    String parentUrl(String url) {
+        String u = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        int scheme = u.indexOf("://");
+        int slash = u.lastIndexOf('/');
+        if (scheme < 0 || slash <= scheme + 2) return null;
+        String parent = u.substring(0, slash);
+        // Keep at least host + one segment (e.g. /dav) so we never browse the host root.
+        String afterHost = parent.substring(scheme + 3);
+        if (!afterHost.contains("/")) return null;
+        return parent;
+    }
+
+    // ---------- WebDAV sources (multiple) ----------
+    static class Source {
+        String id = "", name = "", url = "", user = "", pass = "";
+        boolean enabled = true;
+        Source() {}
+        Source(String id, String name, String url, String user, String pass) {
+            this.id = id; this.name = name; this.url = url; this.user = user; this.pass = pass;
+        }
+    }
+    // Sources live in prefs "sources" (JSON). The old single url/user/pass
+    // setting migrates to the first source on first load, nothing is lost.
+    List<Source> loadSources() {
+        List<Source> out = new ArrayList<>();
+        try {
+            String s = prefs.getString("sources", "");
+            if (!s.isEmpty()) {
+                JSONArray arr = new JSONArray(s);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    Source src = new Source(o.optString("id", "s" + (i + 1)),
+                            o.optString("name"), o.optString("url"),
+                            o.optString("user"), o.optString("pass"));
+                    src.enabled = o.optBoolean("en", true);
+                    out.add(src);
+                }
+            }
+        } catch (Exception ignored) { out = new ArrayList<>(); }
+        if (out.isEmpty()) {
+            out.add(new Source("s1", "片源1",
+                    prefs.getString("url", ""),
+                    prefs.getString("user", ""),
+                    prefs.getString("pass", "")));
+            saveSources(out);
+        }
+        for (int i = 0; i < out.size(); i++) {
+            if (out.get(i).id.isEmpty()) out.get(i).id = "s" + (i + 1) + "_" + System.currentTimeMillis();
+            if (out.get(i).name.trim().isEmpty()) out.get(i).name = "片源" + (i + 1);
+        }
+        return out;
+    }
+    void saveSources(List<Source> list) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (int i = 0; i < list.size(); i++) {
+                Source src = list.get(i);
+                if (src.name.trim().isEmpty()) src.name = "片源" + (i + 1);
+                JSONObject o = new JSONObject();
+                o.put("id", src.id); o.put("name", src.name.trim());
+                o.put("url", src.url.trim()); o.put("user", src.user.trim());
+                o.put("pass", src.pass); o.put("en", src.enabled);
+                arr.put(o);
+            }
+            SharedPreferences.Editor ed = prefs.edit().putString("sources", arr.toString());
+            if (!list.isEmpty()) // keep legacy keys in sync with the first source
+                ed.putString("url", list.get(0).url.trim())
+                  .putString("user", list.get(0).user.trim())
+                  .putString("pass", list.get(0).pass);
+            ed.apply();
+        } catch (Exception ignored) {}
+    }
+    String authOf(Source src) {
+        return "Basic " + Base64.encodeToString(
+                (src.user + ":" + src.pass).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+    // Auth for an item = its own source's credentials (by id, then name,
+    // then first source, then the legacy single setting).
+    String authFor(Core.Item it) {
+        List<Source> list = loadSources();
+        for (Source s : list) if (!it.srcId.isEmpty() && s.id.equals(it.srcId)) return authOf(s);
+        for (Source s : list) if (!it.srcName.isEmpty() && s.name.equals(it.srcName)) return authOf(s);
+        if (!list.isEmpty()) return authOf(list.get(0));
+        return "Basic " + Base64.encodeToString((prefs.getString("user", "") + ":"
+                + prefs.getString("pass", "")).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+    HttpURLConnection conn(String url, String method, String auth) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(10000); c.setReadTimeout(20000);
+        if (auth != null) c.setRequestProperty("Authorization", auth);
+        c.setInstanceFollowRedirects(true);
+        return c;
+    }
+    String readAll(InputStream in, int limit) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        while ((n = in.read(buf)) > 0) { bos.write(buf, 0, n); if (bos.size() > limit) break; }
+        return bos.toString("UTF-8");
+    }
+    static class DirTask { String url, rel; int depth; DirTask(String u, String r, int d) { url = u; rel = r; depth = d; } }
+
+    static class ScanJob {
+        Core.ScanCheckpoint cp;
+        List<Core.Item> foundBefore = new ArrayList<>();
+        List<Core.Item> currentMine = Collections.synchronizedList(new ArrayList<>());
+        List<String> parts = new ArrayList<>(), lines = new ArrayList<>();
+        List<String> prevUrls = new ArrayList<>();
+        java.util.Set<String> okIds = new java.util.HashSet<>();
+        java.util.Set<String> completedIds = new java.util.HashSet<>();
+        ScanStats statsTotal = new ScanStats(), currentStats = new ScanStats();
+        final Object statsLock = new Object();
+        boolean resumed;
+        int resumeScannedDirs, resumeFoundItems;
+        int generation, writeSeq;
+        long lastWriteAt;
+        int lastWriteDirs;
+        boolean writing, dirty;
+    }
+    static class CheckpointState {
+        Core.ScanCheckpoint cp;
+        String invalidReason = "";
+    }
+    static class CheckpointSnapshot {
+        Core.ScanCheckpoint cp;
+        int generation, seq;
+        List<Core.Item> foundBefore, current;
+        List<String> parts, lines, prevUrls;
+        java.util.Set<String> okIds, completedIds;
+        ScanStats statsTotal, currentStats;
+    }
+    static class ResumePayload {
+        List<Core.Item> foundBefore = new ArrayList<>(), current = new ArrayList<>();
+        List<String> parts = new ArrayList<>(), lines = new ArrayList<>(), prevUrls = new ArrayList<>();
+        java.util.Set<String> okIds = new java.util.HashSet<>();
+        java.util.Set<String> completedIds = new java.util.HashSet<>();
+        ScanStats statsTotal = new ScanStats(), currentStats = new ScanStats();
+    }
+
+    List<String> sourceIds(List<Source> sources) {
+        List<String> out = new ArrayList<>();
+        for (Source s : sources) out.add(s.id);
+        return out;
+    }
+    Map<String, String> sourceFingerprints(List<Source> sources) {
+        Map<String, String> out = new HashMap<>();
+        for (Source s : sources)
+            out.put(s.id, Core.sourceFingerprint(s.id, s.url, s.user, s.pass, s.enabled));
+        return out;
+    }
+    File checkpointFile() { return new File(getFilesDir(), "scan-checkpoint.txt"); }
+    CheckpointState loadCheckpointState() {
+        File f = checkpointFile();
+        long stamp = f.exists() ? f.lastModified() * 1000003L + f.length() : 0;
+        synchronized (checkpointStateLock) {
+            if (checkpointCacheLoaded && stamp == checkpointCacheStamp) {
+                CheckpointState st = new CheckpointState();
+                st.cp = checkpointCache;
+                st.invalidReason = checkpointInvalidReason;
+                return st;
+            }
+        }
+        CheckpointState st = new CheckpointState();
+        if (f.exists()) {
+            try {
+                String text = readAll(new FileInputStream(f), 64_000_000);
+                st.cp = Core.decodeCheckpoint(text);
+                List<Source> sources = loadSources();
+                st.invalidReason = Core.checkpointInvalidReason(st.cp,
+                        sourceIds(sources), sourceFingerprints(sources));
+            } catch (Exception e) {
+                st.cp = null;
+                st.invalidReason = "断点文件损坏或版本不对，已失效";
+            }
+        }
+        synchronized (checkpointStateLock) {
+            checkpointCache = st.cp;
+            checkpointInvalidReason = st.invalidReason;
+            checkpointCacheStamp = stamp;
+            checkpointCacheLoaded = true;
+        }
+        return st;
+    }
+    void clearCheckpoint() {
+        synchronized (checkpointFileLock) {
+            checkpointGeneration++;
+            lastCheckpointWrittenSeq = 0;
+            try { checkpointFile().delete(); } catch (Exception ignored) {}
+            try { new File(getFilesDir(), "scan-checkpoint.txt.tmp").delete(); }
+            catch (Exception ignored) {}
+        }
+        synchronized (checkpointStateLock) {
+            checkpointCache = null;
+            checkpointInvalidReason = "";
+            checkpointCacheStamp = 0;
+            checkpointCacheLoaded = true;
+        }
+    }
+    void abandonCheckpoint() {
+        new AlertDialog.Builder(this)
+                .setTitle("放弃上次扫描断点？")
+                .setMessage("已入库的影片不会删，只是下次扫描要从头扫。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("放弃断点", (d, w) -> {
+                    clearCheckpoint();
+                    toast("已放弃上次扫描断点");
+                    showHome(0);
+                })
+                .show();
+    }
+    void resumeCheckpoint() {
+        CheckpointState st = loadCheckpointState();
+        if (st.cp == null) { toast("没有可继续的扫描断点"); return; }
+        if (!st.invalidReason.isEmpty()) { toast(st.invalidReason); showHome(0); return; }
+        startScan(st.cp.onlyId.isEmpty() ? null : st.cp.onlyId, st.cp);
+    }
+    Core.Item copyItem(Core.Item it) {
+        Core.Item o = new Core.Item();
+        o.title = it.title; o.year = it.year; o.plot = it.plot; o.category = it.category;
+        o.videoUrl = it.videoUrl; o.posterUrl = it.posterUrl; o.fileName = it.fileName;
+        o.nfoUrl = it.nfoUrl; o.srcId = it.srcId; o.srcName = it.srcName;
+        o.actors = it.actors; o.genres = it.genres; o.rating = it.rating; o.runtime = it.runtime;
+        o.subtitleUrl = it.subtitleUrl; o.subtitleName = it.subtitleName;
+        o.nfoChecked = it.nfoChecked; o.modified = it.modified; o.size = it.size;
+        o.nfoSize = it.nfoSize; o.nfoModified = it.nfoModified;
+        o.demo = it.demo; o.demoSeed = it.demoSeed;
+        return o;
+    }
+    JSONObject itemToJson(Core.Item it) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("t", it.title); o.put("y", it.year); o.put("p", it.plot);
+        o.put("c", it.category); o.put("v", it.videoUrl); o.put("po", it.posterUrl);
+        o.put("f", it.fileName); o.put("m", it.modified); o.put("n", it.nfoUrl);
+        o.put("si", it.srcId); o.put("sn", it.srcName); o.put("z", it.size);
+        o.put("ac", it.actors); o.put("ge", it.genres);
+        o.put("ra", it.rating); o.put("rt", it.runtime);
+        o.put("su", it.subtitleUrl); o.put("sun", it.subtitleName);
+        o.put("nc", it.nfoChecked); o.put("nz", it.nfoSize); o.put("nm", it.nfoModified);
+        return o;
+    }
+    Core.Item itemFromJson(JSONObject o) {
+        Core.Item it = new Core.Item();
+        it.title = o.optString("t"); it.year = o.optString("y"); it.plot = o.optString("p");
+        it.category = o.optString("c", "未分类"); it.videoUrl = o.optString("v");
+        it.posterUrl = o.optString("po"); it.fileName = o.optString("f");
+        it.modified = o.optLong("m"); it.nfoUrl = o.optString("n");
+        it.srcId = o.optString("si"); it.srcName = o.optString("sn"); it.size = o.optLong("z");
+        it.actors = o.optString("ac"); it.genres = o.optString("ge");
+        it.rating = o.optString("ra"); it.runtime = o.optString("rt");
+        it.subtitleUrl = o.optString("su"); it.subtitleName = o.optString("sun");
+        it.nfoChecked = o.optBoolean("nc");
+        it.nfoSize = o.optLong("nz"); it.nfoModified = o.optLong("nm");
+        return it;
+    }
+    JSONArray itemsToJson(List<Core.Item> list) throws Exception {
+        JSONArray arr = new JSONArray();
+        for (Core.Item it : list) arr.put(itemToJson(it));
+        return arr;
+    }
+    List<Core.Item> itemsFromJson(JSONArray arr) {
+        List<Core.Item> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        if (arr != null) for (int i = 0; i < arr.length(); i++) {
+            Core.Item it = itemFromJson(arr.optJSONObject(i) == null
+                    ? new JSONObject() : arr.optJSONObject(i));
+            if (!it.videoUrl.isEmpty() && seen.add(it.videoUrl)) out.add(it);
+        }
+        return out;
+    }
+    JSONArray stringsToJson(java.util.Collection<String> list) {
+        JSONArray arr = new JSONArray();
+        if (list != null) for (String s : list) arr.put(s == null ? "" : s);
+        return arr;
+    }
+    List<String> stringsFromJson(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr != null) for (int i = 0; i < arr.length(); i++)
+            out.add(arr.optString(i));
+        return out;
+    }
+    ScanStats copyStats(ScanStats s) {
+        ScanStats o = new ScanStats();
+        if (s == null) return o;
+        o.dirs = s.dirs; o.dirsOk = s.dirsOk; o.backoffs = s.backoffs;
+        o.reused = s.reused; o.nfoPending = s.nfoPending; o.skippedDirs = s.skippedDirs;
+        o.videosFound = s.videosFound; o.filesSeen = s.filesSeen;
+        o.depthSkipped = s.depthSkipped; o.capSkippedDirs = s.capSkippedDirs;
+        o.capSkippedItems = s.capSkippedItems; o.duplicateSkipped = s.duplicateSkipped;
+        o.maxConcurrency = s.maxConcurrency; o.capHit = s.capHit;
+        o.method = s.method; o.infinityNote = s.infinityNote;
+        o.failReasons.putAll(s.failReasons);
+        o.unknownExt.putAll(s.unknownExt);
+        o.failedDirs.addAll(s.failedDirs);
+        return o;
+    }
+    JSONObject statsToJson(ScanStats s) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("dirs", s.dirs); o.put("dirsOk", s.dirsOk); o.put("backoffs", s.backoffs);
+        o.put("reused", s.reused); o.put("nfoPending", s.nfoPending);
+        o.put("skippedDirs", s.skippedDirs); o.put("videosFound", s.videosFound);
+        o.put("filesSeen", s.filesSeen); o.put("depthSkipped", s.depthSkipped);
+        o.put("capSkippedDirs", s.capSkippedDirs); o.put("capSkippedItems", s.capSkippedItems);
+        o.put("duplicateSkipped", s.duplicateSkipped); o.put("maxConcurrency", s.maxConcurrency);
+        o.put("capHit", s.capHit); o.put("method", s.method);
+        o.put("infinityNote", s.infinityNote);
+        JSONObject fr = new JSONObject();
+        for (Map.Entry<String, Integer> e : s.failReasons.entrySet()) fr.put(e.getKey(), e.getValue());
+        o.put("failReasons", fr);
+        JSONObject ue = new JSONObject();
+        for (Map.Entry<String, Integer> e : s.unknownExt.entrySet()) ue.put(e.getKey(), e.getValue());
+        o.put("unknownExt", ue);
+        JSONArray fd = new JSONArray();
+        for (Core.FailedDir d : s.failedDirs) {
+            JSONObject x = new JSONObject();
+            x.put("s", d.srcId); x.put("r", d.rel);
+            x.put("d", d.depth); x.put("why", d.reason);
+            fd.put(x);
+        }
+        o.put("failedDirs", fd);
+        return o;
+    }
+    ScanStats statsFromJson(JSONObject o) {
+        ScanStats s = new ScanStats();
+        if (o == null) return s;
+        s.dirs = o.optInt("dirs"); s.dirsOk = o.optInt("dirsOk");
+        s.backoffs = o.optInt("backoffs"); s.reused = o.optInt("reused");
+        s.nfoPending = o.optInt("nfoPending"); s.skippedDirs = o.optInt("skippedDirs");
+        s.videosFound = o.optInt("videosFound"); s.filesSeen = o.optInt("filesSeen");
+        s.depthSkipped = o.optInt("depthSkipped");
+        s.capSkippedDirs = o.optInt("capSkippedDirs");
+        s.capSkippedItems = o.optInt("capSkippedItems");
+        s.duplicateSkipped = o.optInt("duplicateSkipped");
+        s.maxConcurrency = o.optInt("maxConcurrency"); s.capHit = o.optBoolean("capHit");
+        s.method = o.optString("method"); s.infinityNote = o.optString("infinityNote");
+        JSONObject fr = o.optJSONObject("failReasons");
+        if (fr != null) {
+            java.util.Iterator<String> it = fr.keys();
+            while (it.hasNext()) { String k = it.next(); s.failReasons.put(k, fr.optInt(k)); }
+        }
+        JSONObject ue = o.optJSONObject("unknownExt");
+        if (ue != null) {
+            java.util.Iterator<String> it = ue.keys();
+            while (it.hasNext()) { String k = it.next(); s.unknownExt.put(k, ue.optInt(k)); }
+        }
+        JSONArray fd = o.optJSONArray("failedDirs");
+        if (fd != null) for (int i = 0; i < fd.length(); i++) {
+            JSONObject x = fd.optJSONObject(i);
+            if (x != null) s.failedDirs.add(new Core.FailedDir(
+                    x.optString("s"), x.optString("r"),
+                    x.optInt("d"), x.optString("why")));
+        }
+        return s;
+    }
+    ResumePayload parseResumePayload(Core.ScanCheckpoint cp) throws Exception {
+        if (cp.payload == null || cp.payload.isEmpty()) {
+            if (cp.foundItems > 0) throw new Exception("checkpoint payload missing");
+            return new ResumePayload();
+        }
+        JSONObject p = new JSONObject(cp.payload);
+        ResumePayload r = new ResumePayload();
+        r.foundBefore = itemsFromJson(p.optJSONArray("foundBefore"));
+        r.current = itemsFromJson(p.optJSONArray("current"));
+        java.util.Set<String> beforeUrls = new java.util.HashSet<>();
+        for (Core.Item it : r.foundBefore) beforeUrls.add(it.videoUrl);
+        List<Core.Item> cur = new ArrayList<>();
+        for (Core.Item it : r.current)
+            if (!beforeUrls.contains(it.videoUrl)) cur.add(it);
+        r.current = cur;
+        r.parts = stringsFromJson(p.optJSONArray("parts"));
+        r.lines = stringsFromJson(p.optJSONArray("lines"));
+        r.prevUrls = stringsFromJson(p.optJSONArray("prevUrls"));
+        r.okIds = new java.util.HashSet<>(stringsFromJson(p.optJSONArray("okIds")));
+        r.completedIds = new java.util.HashSet<>(stringsFromJson(p.optJSONArray("completedIds")));
+        r.statsTotal = statsFromJson(p.optJSONObject("statsTotal"));
+        r.currentStats = statsFromJson(p.optJSONObject("currentStats"));
+        return r;
+    }
+    CheckpointSnapshot snapshotCheckpoint(ScanJob job) {
+        CheckpointSnapshot snap = new CheckpointSnapshot();
+        synchronized (checkpointStateLock) {
+            Core.ScanCheckpoint src = job.cp;
+            Core.ScanCheckpoint cp = new Core.ScanCheckpoint();
+            cp.version = src.version; cp.startedAt = src.startedAt;
+            cp.updatedAt = System.currentTimeMillis();
+            cp.onlyId = src.onlyId; cp.speed = src.speed;
+            cp.sourceIndex = src.sourceIndex; cp.sourceId = src.sourceId;
+            cp.sourceName = src.sourceName; cp.fingerprint = src.fingerprint;
+            cp.mode = src.mode;
+            cp.sourceIds = new ArrayList<>(src.sourceIds);
+            cp.sourceFingerprints = new HashMap<>(src.sourceFingerprints);
+            cp.pendingDirs = new ArrayList<>(src.pendingDirs);
+            cp.visitedDirs = new ArrayList<>(src.visitedDirs);
+            snap.cp = cp;
+            snap.generation = job.generation;
+            snap.seq = ++job.writeSeq;
+            snap.foundBefore = new ArrayList<>();
+            for (Core.Item it : job.foundBefore) snap.foundBefore.add(copyItem(it));
+            snap.current = new ArrayList<>();
+            synchronized (job.currentMine) {
+                for (Core.Item it : job.currentMine) snap.current.add(copyItem(it));
+            }
+            snap.parts = new ArrayList<>(job.parts);
+            snap.lines = new ArrayList<>(job.lines);
+            snap.prevUrls = new ArrayList<>(job.prevUrls);
+            snap.okIds = new java.util.HashSet<>(job.okIds);
+            snap.completedIds = new java.util.HashSet<>(job.completedIds);
+            synchronized (job.statsLock) {
+                snap.statsTotal = copyStats(job.statsTotal);
+                snap.currentStats = copyStats(job.currentStats);
+            }
+            cp.scannedDirs = snap.statsTotal.dirs + snap.currentStats.dirs;
+            cp.foundItems = snap.foundBefore.size() + snap.current.size();
+        }
+        return snap;
+    }
+    void writeCheckpointSnapshot(CheckpointSnapshot snap) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("foundBefore", itemsToJson(snap.foundBefore));
+            p.put("current", itemsToJson(snap.current));
+            p.put("parts", stringsToJson(snap.parts));
+            p.put("lines", stringsToJson(snap.lines));
+            p.put("prevUrls", stringsToJson(snap.prevUrls));
+            p.put("okIds", stringsToJson(snap.okIds));
+            p.put("completedIds", stringsToJson(snap.completedIds));
+            p.put("statsTotal", statsToJson(snap.statsTotal));
+            p.put("currentStats", statsToJson(snap.currentStats));
+            snap.cp.payload = p.toString();
+            String text = Core.encodeCheckpoint(snap.cp);
+            synchronized (checkpointFileLock) {
+                if (snap.generation != checkpointGeneration) return;
+                if (snap.seq < lastCheckpointWrittenSeq) return;
+                File tmp = new File(getFilesDir(), "scan-checkpoint.txt.tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                fos.write(text.getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+                try { fos.getFD().sync(); } catch (Exception ignored) {}
+                fos.close();
+                if (tmp.renameTo(checkpointFile()))
+                    lastCheckpointWrittenSeq = snap.seq;
+                else tmp.delete();
+            }
+            synchronized (checkpointStateLock) { checkpointCacheLoaded = false; }
+        } catch (Exception ignored) {}
+    }
+    boolean checkpointDue(ScanJob job) {
+        if (job == null || job.cp == null) return false;
+        synchronized (checkpointStateLock) {
+            int dirs;
+            synchronized (job.statsLock) {
+                dirs = job.statsTotal.dirs + job.currentStats.dirs;
+            }
+            return System.currentTimeMillis() - job.lastWriteAt >= 5000
+                    || dirs - job.lastWriteDirs >= 50;
+        }
+    }
+    void maybeWriteCheckpoint(ScanJob job, boolean force, boolean sync) {
+        if (job == null || job.cp == null) return;
+        synchronized (checkpointStateLock) {
+            int dirs;
+            synchronized (job.statsLock) {
+                dirs = job.statsTotal.dirs + job.currentStats.dirs;
+            }
+            long now = System.currentTimeMillis();
+            if (!force && now - job.lastWriteAt < 5000
+                    && dirs - job.lastWriteDirs < 50) return;
+            job.lastWriteAt = now;
+            job.lastWriteDirs = dirs;
+            if (!sync && job.writing) { job.dirty = true; return; }
+            if (!sync) job.writing = true;
+        }
+        if (sync) {
+            writeCheckpointSnapshot(snapshotCheckpoint(job));
+            return;
+        }
+        checkpointPool.execute(() -> {
+            CheckpointSnapshot snap = snapshotCheckpoint(job);
+            writeCheckpointSnapshot(snap);
+            while (true) {
+                synchronized (checkpointStateLock) {
+                    if (!job.dirty || job.generation != checkpointGeneration) {
+                        job.writing = false;
+                        job.dirty = false;
+                        return;
+                    }
+                    job.dirty = false;
+                }
+                writeCheckpointSnapshot(snapshotCheckpoint(job));
+            }
+        });
+    }
+    void updateCheckpointSource(ScanJob job, int index, Source src, String mode,
+                                List<Core.ScanDir> pending, List<Core.ScanDir> visited) {
+        synchronized (checkpointStateLock) {
+            job.cp.sourceIndex = index;
+            job.cp.sourceId = src.id;
+            job.cp.sourceName = src.name;
+            job.cp.fingerprint = job.cp.sourceFingerprints.getOrDefault(src.id, "");
+            job.cp.mode = mode;
+            job.cp.pendingDirs = pending == null ? new ArrayList<>() : new ArrayList<>(pending);
+            job.cp.visitedDirs = visited == null ? new ArrayList<>() : new ArrayList<>(visited);
+        }
+    }
+    void updateCheckpointQueue(ScanJob job, String mode,
+                               List<Core.ScanDir> pending, List<Core.ScanDir> visited) {
+        if (job == null || job.cp == null) return;
+        synchronized (checkpointStateLock) {
+            job.cp.mode = mode;
+            job.cp.pendingDirs = pending == null ? new ArrayList<>() : new ArrayList<>(pending);
+            job.cp.visitedDirs = visited == null ? new ArrayList<>() : new ArrayList<>(visited);
+        }
+    }
+    void setJobCurrent(ScanJob job, List<Core.Item> foundBefore,
+                       List<Core.Item> currentMine, ScanStats currentStats) {
+        synchronized (checkpointStateLock) {
+            if (foundBefore != null) job.foundBefore = foundBefore;
+            if (currentMine != null) job.currentMine = currentMine;
+            if (currentStats != null) job.currentStats = currentStats;
+        }
+    }
+    List<Core.ScanDir> rootScanDirs() {
+        List<Core.ScanDir> out = new ArrayList<>();
+        out.add(new Core.ScanDir("", 0));
+        return out;
+    }
+    View resumeCard() {
+        if (scanning || demoMode) return null;
+        CheckpointState st = loadCheckpointState();
+        if (st.cp == null && st.invalidReason.isEmpty()) return null;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(strokeBg(CARD, ACC_LINE, R_CARD));
+        card.setElevation(dp(2));
+        card.setPadding(dp(CARD_PAD), dp(10), dp(CARD_PAD), dp(10));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.setMargins(0, dp(8), 0, dp(2));
+        card.setLayoutParams(clp);
+        boolean valid = st.cp != null && st.invalidReason.isEmpty();
+        TextView title = tv(valid ? "上次扫描未完成" : "上次扫描断点已失效",
+                T_SECTION, TXT);
+        title.getPaint().setFakeBoldText(true);
+        card.addView(title);
+        String body;
+        if (valid) {
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(
+                    "MM-dd HH:mm", java.util.Locale.CHINA);
+            body = "已扫 " + st.cp.scannedDirs + " 文件夹 · 找到 " + st.cp.foundItems
+                    + " 部 · 待扫 " + st.cp.pendingDirs.size() + " 文件夹"
+                    + (st.cp.sourceName.isEmpty() ? "" : " · " + st.cp.sourceName)
+                    + (st.cp.startedAt > 0
+                            ? " · 开始于 " + sdf.format(new java.util.Date(st.cp.startedAt)) : "")
+                    + "\n继续扫描只扫待扫目录，已找到的保留，不从头来。";
+        } else {
+            body = st.invalidReason + "\n已入库的影片不会删，放弃断点后可重新扫描。";
+        }
+        TextView bodyTv = tv(body, T_SMALL, SUB);
+        bodyTv.setLineSpacing(dp(3), 1.1f);
+        bodyTv.setPadding(0, dp(4), 0, dp(8));
+        card.addView(bodyTv);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        if (valid) {
+            Button bResume = btnPrimary("继续扫描");
+            bResume.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
+            bResume.setOnClickListener(v -> resumeCheckpoint());
+            row.addView(bResume);
+            View gap = new View(this);
+            row.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+        }
+        Button bAbandon = btn(valid ? "放弃" : "放弃断点");
+        bAbandon.setLayoutParams(new LinearLayout.LayoutParams(
+                valid ? 0 : -1, dp(BTN_H), valid ? 1 : 0));
+        bAbandon.setOnClickListener(v -> abandonCheckpoint());
+        row.addView(bAbandon);
+        card.addView(row);
+        return card;
+    }
+
+    void startScan() { startScan(null); }
+    // Live-merge freshly found items into the current wall (by videoUrl):
+    // new posters appear, existing ones update in place, nothing vanishes
+    // until its source finishes scanning (then stale entries drop out).
+    List<Core.Item> mergeLive(List<Core.Item> base, List<Core.Item> fresh) {
+        List<Core.Item> out = new ArrayList<>(base);
+        Map<String, Integer> pos = new HashMap<>();
+        for (int i = 0; i < out.size(); i++) pos.put(out.get(i).videoUrl, i);
+        for (Core.Item it : fresh) {
+            Integer i = pos.get(it.videoUrl);
+            if (i == null) { pos.put(it.videoUrl, out.size()); out.add(it); }
+            else out.set(i, it);
+        }
+        return out;
+    }
+    boolean homeVisible() { return grid != null && grid.isAttachedToWindow(); }
+    // Publish a live snapshot from the scan thread: swap index + refresh the
+    // wall in place (no page rebuild, scroll/search/focus survive). If the
+    // user is in detail/player/settings, only the index updates silently.
+    void publishLive(List<Core.Item> snapshot, String status) {
+        ScanService.update(status);
+        ui.post(() -> {
+            if (!scanning || demoMode) return;
+            pendingLiveSnapshot = snapshot;
+            pendingLiveStatus = status;
+            long now = System.currentTimeMillis();
+            long interval = snapshot.size() > 2000 ? 5000
+                    : snapshot.size() > 500 ? 3000 : 1200;
+            long wait = lastLivePublishAt + interval - now;
+            ui.removeCallbacks(livePublishRunnable);
+            if (wait <= 0) livePublishRunnable.run();
+            else ui.postDelayed(livePublishRunnable, wait);
+        });
+    }
+    void applyLive(List<Core.Item> snapshot, String status) {
+        lastLivePublishAt = System.currentTimeMillis();
+        items = snapshot;
+        scanStatus = status;
+        if (homeVisible()) {
+            refresh();
+            setStatus(status);
+            lastStatusUiAt = lastLivePublishAt;
+        }
+        scheduleIndexSave(false);
+    }
+    // Progress text only (notification + status line), no wall rebind:
+    // folder counts tick even when no new video has been found yet.
+    void publishStatus(String status) {
+        ScanService.update(status);
+        ui.post(() -> {
+            if (!scanning || demoMode) return;
+            scanStatus = status;
+            if (!homeVisible()) return;
+            pendingStatusText = status;
+            long wait = lastStatusUiAt + 1000 - System.currentTimeMillis();
+            ui.removeCallbacks(statusPublishRunnable);
+            if (wait <= 0) statusPublishRunnable.run();
+            else ui.postDelayed(statusPublishRunnable, wait);
+        });
+    }
+    void updateScanBtn() {
+        if (scanBtn != null && scanBtn.isAttachedToWindow()) {
+            if (scanning) scanBtn.setText("■ 停止");
+            else {
+                CheckpointState st = loadCheckpointState();
+                scanBtn.setText(st.cp != null && st.invalidReason.isEmpty()
+                        ? "▶ 继续扫描" : "⟳ 扫描");
+            }
+        }
+    }
+    void requestStopScan() {
+        if (!scanning) return;
+        ScanService.requestStop();
+        scanStatus = "正在停止扫描…";
+        if (homeVisible()) setStatus(scanStatus);
+        toast("正在停止扫描，断点会保存，可继续扫描");
+    }
+    // POST_NOTIFICATIONS is optional: denied just means no progress/done
+    // notification; the foreground service + in-app progress still work.
+    void askNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != PackageManager.PERMISSION_GRANTED) {
+            try { requestPermissions(
+                    new String[]{"android.permission.POST_NOTIFICATIONS"}, 7); }
+            catch (Exception ignored) {}
+        }
+    }
+    void startScan(String onlyId) { startScan(onlyId, null); }
+    void startScan(String onlyId, Core.ScanCheckpoint resumeCp) {
+        if (scanning || ScanService.running) { toast("正在扫描中…"); return; }
+        List<Source> sources = loadSources();
+        boolean resumed = resumeCp != null;
+        if (resumed) {
+            onlyId = resumeCp.onlyId.isEmpty() ? null : resumeCp.onlyId;
+            String invalid = Core.checkpointInvalidReason(resumeCp,
+                    sourceIds(sources), sourceFingerprints(sources));
+            if (!invalid.isEmpty()) { toast(invalid); showHome(0); return; }
+        }
+        boolean anyUrl = false;
+        for (Source s : sources)
+            if (!s.url.trim().isEmpty() && (onlyId != null ? s.id.equals(onlyId) : s.enabled))
+                anyUrl = true; // 仅扫此源 = explicit, scans even if toggled off
+        if (!anyUrl) { toast("没有启用的片源，先在设置里填地址并启用"); showSettings(); return; }
+        ResumePayload payload = null;
+        if (resumed) {
+            try { payload = parseResumePayload(resumeCp); }
+            catch (Exception e) {
+                toast("断点数据损坏，已失效，请放弃断点后重新扫描");
+                showHome(0);
+                return;
+            }
+        } else {
+            // Explicit fresh scan (保存并扫描 / 仅扫此源 / 重新扫描) replaces
+            // any old checkpoint. Home/settings continue buttons resume instead.
+            clearCheckpoint();
+        }
+        List<Core.Item> prev = demoMode ? new ArrayList<>() : new ArrayList<>(items);
+        ScanJob job = new ScanJob();
+        job.resumed = resumed;
+        job.generation = checkpointGeneration;
+        if (resumed) {
+            job.cp = resumeCp;
+            job.foundBefore = payload.foundBefore;
+            job.currentMine = Collections.synchronizedList(
+                    new ArrayList<>(payload.current));
+            job.parts = payload.parts;
+            job.lines = payload.lines;
+            job.prevUrls = payload.prevUrls;
+            job.okIds = payload.okIds;
+            job.completedIds = payload.completedIds;
+            job.statsTotal = payload.statsTotal;
+            job.currentStats = payload.currentStats;
+            job.resumeScannedDirs = resumeCp.scannedDirs;
+            job.resumeFoundItems = resumeCp.foundItems;
+            if (job.prevUrls.isEmpty())
+                for (Core.Item old : prev) job.prevUrls.add(old.videoUrl);
+            for (Core.Item it : job.foundBefore)
+                for (Source src : sources)
+                    if (src.id.equals(it.srcId)) it.srcName = src.name;
+            synchronized (job.currentMine) {
+                for (Core.Item it : job.currentMine)
+                    for (Source src : sources)
+                        if (src.id.equals(it.srcId)) it.srcName = src.name;
+            }
+            items = mergeLive(mergeLive(prev, job.foundBefore), job.currentMine);
+        } else {
+            Core.ScanCheckpoint cp = new Core.ScanCheckpoint();
+            cp.startedAt = System.currentTimeMillis();
+            cp.updatedAt = cp.startedAt;
+            cp.onlyId = onlyId == null ? "" : onlyId;
+            cp.speed = scanSpeed();
+            cp.sourceIds = sourceIds(sources);
+            cp.sourceFingerprints = sourceFingerprints(sources);
+            cp.sourceIndex = 0;
+            job.cp = cp;
+            for (Core.Item old : prev) job.prevUrls.add(old.videoUrl);
+            Source first = sources.get(0);
+            updateCheckpointSource(job, 0, first, "pending",
+                    rootScanDirs(), rootScanDirs());
+        }
+        activeScanJob = job;
+        scanning = true; demoMode = false;
+        pendingLiveSnapshot = null; pendingLiveStatus = ""; pendingStatusText = "";
+        lastLivePublishAt = 0; lastStatusUiAt = 0;
+        ui.removeCallbacks(livePublishRunnable);
+        ui.removeCallbacks(statusPublishRunnable);
+        scanStatus = resumed
+                ? "正在继续扫描…上次已扫 " + job.resumeScannedDirs
+                        + " 文件夹 · 已找到 " + job.resumeFoundItems + " 部"
+                : "正在扫描…已找到 0 部";
+        if (homeVisible()) { refresh(); setStatus(scanStatus); }
+        updateScanBtn();
+        askNotifPermission();
+        ScanService.start(this, scanStatus);
+        // Durable from the first moment: an update/kill right after tapping
+        // scan still leaves a resumable checkpoint.
+        maybeWriteCheckpoint(job, true, !resumed);
+        final String scanOnlyId = onlyId;
+        final int resumeIndex = resumed ? resumeCp.sourceIndex : -1;
+        pool.execute(() -> {
+            List<Core.Item> found = new ArrayList<>(job.foundBefore);
+            // Wall shown while scanning: committed sources + not-yet-scanned
+            // sources' old items; current source merges in as it is found.
+            List<Core.Item> liveBase = mergeLive(mergeLive(prev, found), job.currentMine);
+            List<String> parts = job.parts;
+            List<String> lines = job.lines;
+            java.util.Set<String> okSrcIds = job.okIds;
+            ScanStats[] statsTotal = {job.statsTotal};
+            long scanT0 = System.currentTimeMillis();
+            boolean anyOk = !job.okIds.isEmpty();
+            boolean[] cancelled = {false};
+            boolean[] failedStop = {false};
+            for (int si = resumed ? resumeIndex : 0; si < sources.size(); si++) {
+                if (ScanService.stopRequested) { cancelled[0] = true; break; }
+                Source src = sources.get(si);
+                boolean resumeCurrent = resumed && si == resumeIndex;
+                List<Core.Item> mineForJob = resumeCurrent ? job.currentMine
+                        : Collections.synchronizedList(new ArrayList<>());
+                ScanStats stForJob = resumeCurrent ? job.currentStats : new ScanStats();
+                setJobCurrent(job, new ArrayList<>(found), mineForJob, stForJob);
+                if (resumeCurrent)
+                    updateCheckpointSource(job, si, src, job.cp.mode,
+                            job.cp.pendingDirs, job.cp.visitedDirs);
+                else
+                    updateCheckpointSource(job, si, src, "pending",
+                            rootScanDirs(), rootScanDirs());
+                maybeWriteCheckpoint(job, false, false);
+                boolean skip = (scanOnlyId != null && !src.id.equals(scanOnlyId))
+                        || (scanOnlyId == null && !src.enabled)
+                        || src.url.trim().isEmpty();
+                if (skip) {
+                    if (scanOnlyId == null && !src.enabled && !src.url.trim().isEmpty()) {
+                        parts.add(src.name + " 已关闭，未扫");
+                        lines.add("· " + src.name + "：已关闭，未扫（打开开关或点仅扫此源）");
+                    } else if (src.url.trim().isEmpty()
+                            && (scanOnlyId == null || src.id.equals(scanOnlyId))) {
+                        parts.add(src.name + " 未填地址，已跳过");
+                        lines.add("· " + src.name + "：未填地址，已跳过");
+                    }
+                    for (Core.Item old : prev)
+                        if (src.id.equals(old.srcId) || (old.srcId.isEmpty() && si == 0))
+                            found.add(old);
+                    job.completedIds.add(src.id);
+                } else {
+                    List<Core.Item> mine = mineForJob;
+                    int foundBefore = found.size();
+                    List<Core.Item> baseAtStart = liveBase;
+                    long[] lastPubAt = {0};
+                    int[] lastPubSize = {0};
+                    // Old items of this source, for incremental .nfo reuse.
+                    Map<String, Core.Item> oldByUrl = new HashMap<>();
+                    for (Core.Item old : prev)
+                        if (src.id.equals(old.srcId) || (old.srcId.isEmpty() && si == 0))
+                            oldByUrl.put(old.videoUrl, old);
+                    String[] lastProg = {""};
+                    ScanStats st = stForJob;
+                    try {
+                        scanSource(src, mine, foundBefore, oldByUrl, batch -> {
+                            synchronized (lastPubAt) {
+                                long now = System.currentTimeMillis();
+                                // Big library: full-wall rebind is expensive,
+                                // publish less often as it grows.
+                                int minBatch = batch.size() > 2000 ? 200
+                                        : batch.size() > 500 ? 50 : 10;
+                                long minMs = batch.size() > 2000 ? 5000
+                                        : batch.size() > 500 ? 3000 : 1200;
+                                long growthMs = batch.size() > 2000 ? 2500
+                                        : batch.size() > 500 ? 1500 : 600;
+                                if (now - lastPubAt[0] >= minMs
+                                        || (batch.size() - lastPubSize[0] >= minBatch
+                                                && now - lastPubAt[0] >= growthMs)) {
+                                    lastPubAt[0] = now; lastPubSize[0] = batch.size();
+                                    publishLive(mergeLive(baseAtStart, batch),
+                                            lastProg[0].isEmpty()
+                                                    ? "正在扫描「" + src.name + "」…已找到 "
+                                                            + (foundBefore + batch.size()) + " 部"
+                                                    : lastProg[0]);
+                                }
+                            }
+                        }, prog -> { lastProg[0] = prog; publishStatus(prog); },
+                                st, job, resumeCurrent);
+                        statsTotal[0].add(st);
+                        synchronized (mine) { found.addAll(mine); }
+                        anyOk = true;
+                        okSrcIds.add(src.id);
+                        job.completedIds.add(src.id);
+                        parts.add(src.name + "：" + mine.size() + " 部");
+                        java.util.Set<String> prevUrls =
+                                new java.util.HashSet<>(job.prevUrls);
+                        int srcNew = 0;
+                        for (Core.Item it : mine) if (!prevUrls.contains(it.videoUrl)) srcNew++;
+                        lines.add("· " + src.name + "：入库 " + mine.size() + " 部"
+                                + (srcNew > 0 ? "，新 " + srcNew + " 部" : "")
+                                + scanDiag(st));
+                    } catch (Exception ex) {
+                        if (ScanService.stopRequested
+                                || "SCAN_CANCELLED".equals(ex.getMessage())) {
+                            // Stopped mid-source: keep what this source
+                            // already found; unscanned sources keep old
+                            // items via the merge after the loop.
+                            cancelled[0] = true;
+                            synchronized (mine) { found.addAll(mine); }
+                            if (!mine.isEmpty()) { anyOk = true; okSrcIds.add(src.id); }
+                            parts.add(src.name + " 已停止，已扫 " + mine.size() + " 部");
+                            lines.add("· " + src.name + "：已停止扫描，已扫 "
+                                    + mine.size() + " 部（其余保留旧库）" + scanDiag(st));
+                            break;
+                        }
+                        String msg = ex.getMessage() == null ? ex.toString() : ex.getMessage();
+                        String hint = Core.netHint(msg);
+                        if (hint != null) msg = hint;
+                        // A failed source must not wipe its previously scanned
+                        // items, and the checkpoint rewinds to this source so
+                        // fixing the network/config and tapping 继续扫描
+                        // retries it instead of rescanning completed sources.
+                        int kept = 0;
+                        for (Core.Item old : prev) {
+                            boolean mineOld = src.id.equals(old.srcId)
+                                    || (old.srcId.isEmpty() && si == 0);
+                            if (mineOld) kept++;
+                        }
+                        failedStop[0] = true;
+                        parts.add(src.name + " 失败（" + msg + "）"
+                                + (kept > 0 ? "，保留旧库 " + kept + " 部" : ""));
+                        lines.add("· " + src.name + "：失败（" + msg + "）"
+                                + (kept > 0 ? "，保留旧库 " + kept + " 部" : "")
+                                + scanDiag(st));
+                        setJobCurrent(job, new ArrayList<>(found),
+                                Collections.synchronizedList(new ArrayList<>()),
+                                new ScanStats());
+                        updateCheckpointSource(job, si, src, "pending",
+                                rootScanDirs(), rootScanDirs());
+                        break;
+                    }
+                }
+                // Source settled: committed result + remaining sources' old
+                // items become the new live wall (stale entries drop now).
+                liveBase = new ArrayList<>(found);
+                for (int sj = si + 1; sj < sources.size(); sj++)
+                    for (Core.Item old : prev)
+                        if (sources.get(sj).id.equals(old.srcId)
+                                || (old.srcId.isEmpty() && sj == 0))
+                            liveBase.add(old);
+                if (si + 1 < sources.size()) {
+                    Source next = sources.get(si + 1);
+                    setJobCurrent(job, new ArrayList<>(found),
+                            Collections.synchronizedList(new ArrayList<>()),
+                            new ScanStats());
+                    updateCheckpointSource(job, si + 1, next, "pending",
+                            rootScanDirs(), rootScanDirs());
+                    maybeWriteCheckpoint(job, true, true);
+                    publishLive(new ArrayList<>(liveBase),
+                            "正在扫描…已找到 " + found.size() + " 部");
+                }
+            }
+            boolean ok = anyOk;
+            if (cancelled[0] || failedStop[0]) {
+                // Stop/failure is not abandon: force the latest queue/found
+                // state to disk so home can offer 继续扫描. Normal
+                // completion clears the checkpoint.
+                maybeWriteCheckpoint(job, true, true);
+            } else {
+                clearCheckpoint();
+            }
+            activeScanJob = null;
+            if (cancelled[0] && parts.isEmpty()) parts.add("已停止扫描");
+            String sum = String.join("；", parts);
+            // Cancelled: partial finds merge into the old wall so unscanned
+            // sources keep their items and nothing already found is lost.
+            List<Core.Item> result = (cancelled[0] || failedStop[0])
+                    ? mergeLive(prev, found) : found;
+            // Incremental diff by videoUrl (only sources that scanned OK).
+            java.util.Set<String> prevAll = new java.util.HashSet<>(job.prevUrls);
+            if (prevAll.isEmpty())
+                for (Core.Item old : prev) prevAll.add(old.videoUrl);
+            java.util.Set<String> resultAll = new java.util.HashSet<>();
+            for (Core.Item it : result) resultAll.add(it.videoUrl);
+            List<String> newTitles = new ArrayList<>();
+            java.util.Set<String> freshUrls = new java.util.HashSet<>();
+            for (Core.Item it : result)
+                if (okSrcIds.contains(it.srcId) && !prevAll.contains(it.videoUrl)) {
+                    freshUrls.add(it.videoUrl);
+                    if (!newTitles.contains(it.title)) newTitles.add(it.title);
+                }
+            int deleted = 0;
+            Map<String, Core.Item> prevByUrl = new HashMap<>();
+            for (Core.Item old : prev) prevByUrl.put(old.videoUrl, old);
+            for (String url : prevAll) {
+                Core.Item old = prevByUrl.get(url);
+                if (!resultAll.contains(url)
+                        && (old == null || okSrcIds.contains(old.srcId))) deleted++;
+            }
+            int unchanged = result.size() - freshUrls.size();
+            java.text.SimpleDateFormat sdf =
+                    new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA);
+            StringBuilder sb = new StringBuilder();
+            sb.append(sdf.format(new java.util.Date()))
+                    .append(cancelled[0] ? " · 已停止扫描" : "")
+                    .append(" · 共入库 ").append(result.size()).append(" 部");
+            sb.append("\n新增 ").append(freshUrls.size())
+                    .append(" · 删除 ").append(deleted)
+                    .append(" · 未变 ").append(Math.max(0, unchanged));
+            int isoCount = 0;
+            for (Core.Item it : result) if (Core.isIso(it.fileName)) isoCount++;
+            if (isoCount > 0)
+                sb.append("\n其中 ISO/IMG 镜像 ").append(isoCount)
+                        .append(" 部（已入库；点开用其他播放器打开，如 MX/VLC/Kodi）");
+            for (String ln : lines) sb.append("\n").append(ln);
+            ScanStats tot = copyStats(statsTotal[0]);
+            if (cancelled[0]) {
+                synchronized (job.statsLock) { tot.add(copyStats(job.currentStats)); }
+            }
+            // failedStop rewound currentStats for the retry; the failed
+            // attempt's stats are already in the per-source diagnostic line.
+            long scanSecs = Math.max(1, (System.currentTimeMillis() - scanT0) / 1000);
+            if (tot.dirs > 0)
+                sb.append("\n扫了 ").append(tot.dirs).append(" 个文件夹（成功 ")
+                        .append(tot.dirsOk).append(" · 失败 ").append(tot.skippedDirs)
+                        .append("）· 发现视频 ").append(tot.videosFound)
+                        .append(" 个 · 用时约 ").append(scanSecs).append(" 秒")
+                        .append(tot.reused > 0
+                                ? " · 未变跳过简介 " + tot.reused + " 部" : "")
+                        .append(tot.nfoPending > 0
+                                ? " · " + tot.nfoPending + " 部简介后台补全中" : "");
+            if (tot.capHit)
+                sb.append("\n⚠ 已达保护上限（文件夹 ").append(Core.MAX_SCAN_DIRS)
+                        .append(" / 条目 ").append(Core.MAX_SCAN_ITEMS)
+                        .append("），有内容没扫完，不是完整入库");
+            if (tot.backoffs > 0)
+                sb.append("\n遇限流退避 ").append(tot.backoffs)
+                        .append(" 次（429/403 已自动降速暂停重试，防 115 封控）");
+            if (!newTitles.isEmpty()) {
+                sb.append("\n新入库：");
+                int showN = Math.min(newTitles.size(), 12);
+                for (int i = 0; i < showN; i++)
+                    sb.append(i == 0 ? "" : "、").append(newTitles.get(i));
+                if (newTitles.size() > showN)
+                    sb.append(" 等 ").append(newTitles.size()).append(" 部");
+            }
+            if (job.resumed)
+                sb.append("\n断点续扫：上次已扫 ").append(job.resumeScannedDirs)
+                        .append(" 文件夹 · 找到 ").append(job.resumeFoundItems)
+                        .append(" 部，本次从待扫目录继续");
+            if (cancelled[0] || failedStop[0])
+                sb.append("\n断点已保存，回首页点「继续扫描」可接着扫，不从头来");
+            String summaryText = sb.toString();
+            // Keep failed folders for targeted retry; sources that just
+            // completed a full scan replace their old failure list.
+            if (!cancelled[0] && !failedStop[0]) {
+                saveFailedDirs(Core.replaceFailedDirs(loadFailedDirs(),
+                        okSrcIds, tot.failedDirs));
+            } else if (!tot.failedDirs.isEmpty()) {
+                saveFailedDirs(Core.mergeFailedDirs(loadFailedDirs(),
+                        tot.failedDirs));
+            }
+            ui.post(() -> {
+                scanning = false;
+                updateScanBtn();
+                if (!ok && result.isEmpty() && !cancelled[0]) {
+                    items = prev; // nothing scanned OK: keep the old wall
+                    scanStatus = "扫描失败：" + sum;
+                    if (homeVisible()) {
+                        refresh();
+                        setStatus(scanStatus);
+                    }
+                    toast("扫描失败，看页面提示");
+                    ScanService.finish(this, "扫描失败：" + sum);
+                } else {
+                    items = result; scheduleIndexSave(true);
+                    newUrls = freshUrls;
+                    prefs.edit().putStringSet("newUrls", new java.util.HashSet<>(newUrls))
+                            .putString("scanSummary", summaryText).apply();
+                    scanStatus = (failedStop[0] ? "扫描失败，断点已保存，共 "
+                            : cancelled[0] ? "已停止扫描，共 " : "扫描完成，共 ")
+                            + result.size() + " 部，新增 "
+                            + freshUrls.size() + " 部。" + sum;
+                    ScanService.finish(this, (failedStop[0] ? "扫描失败，断点已保存"
+                            : cancelled[0] ? "已停止扫描" : "扫库完成")
+                            + " 入库" + result.size() + " 新增" + freshUrls.size());
+                    if (homeVisible()) {
+                        // Refresh home once, after the dialog closes --
+                        // rebuilding behind it froze the summary itself.
+                        summaryRefreshPending = true;
+                        showSummaryDialog(summaryText);
+                    } else toast(scanStatus);
+                }
+            });
+        });
+    }
+
+    static class ScanStats {
+        int dirs, dirsOk, backoffs, reused, nfoPending, skippedDirs;
+        int videosFound, filesSeen, depthSkipped, capSkippedDirs, capSkippedItems;
+        int duplicateSkipped, maxConcurrency;
+        boolean capHit;
+        String method = "", infinityNote = "";
+        final Map<String, Integer> failReasons = new HashMap<>();
+        final List<Core.FailedDir> failedDirs = new ArrayList<>();
+        final Map<String, Integer> unknownExt = new HashMap<>();
+        void add(ScanStats o) {
+            dirs += o.dirs; dirsOk += o.dirsOk; backoffs += o.backoffs;
+            reused += o.reused; nfoPending += o.nfoPending;
+            skippedDirs += o.skippedDirs; videosFound += o.videosFound;
+            filesSeen += o.filesSeen; depthSkipped += o.depthSkipped;
+            capSkippedDirs += o.capSkippedDirs; capSkippedItems += o.capSkippedItems;
+            duplicateSkipped += o.duplicateSkipped;
+            maxConcurrency = Math.max(maxConcurrency, o.maxConcurrency);
+            capHit |= o.capHit;
+            for (Map.Entry<String, Integer> e : o.failReasons.entrySet())
+                failReasons.merge(e.getKey(), e.getValue(), Integer::sum);
+            failedDirs.addAll(o.failedDirs);
+            for (Map.Entry<String, Integer> e : o.unknownExt.entrySet())
+                unknownExt.merge(e.getKey(), e.getValue(), Integer::sum);
+        }
+    }
+    /** Per-source diagnostic suffix for the scan summary. */
+    String scanDiag(ScanStats st) {
+        StringBuilder sb = new StringBuilder();
+        if (!st.method.isEmpty())
+            sb.append("\n  方式：").append(st.method);
+        if (!st.infinityNote.isEmpty())
+            sb.append("\n  ").append(st.infinityNote);
+        sb.append("\n  文件夹 ").append(st.dirs).append("（成功 ").append(st.dirsOk)
+          .append(" · 失败 ").append(st.skippedDirs).append("）· 发现视频 ")
+          .append(st.videosFound).append(" 个");
+        if (st.depthSkipped > 0)
+            sb.append(" · 超深度跳过 ").append(st.depthSkipped);
+        if (st.duplicateSkipped > 0)
+            sb.append(" · 重复跳过 ").append(st.duplicateSkipped);
+        if (st.capHit)
+            sb.append("\n  ⚠ 撞保护上限：文件夹跳过 ").append(st.capSkippedDirs)
+              .append(" · 条目跳过 ").append(st.capSkippedItems)
+              .append("，没扫完");
+        if (!st.failReasons.isEmpty())
+            sb.append("\n  失败原因：").append(Core.topCounts(st.failReasons, 6, false));
+        int unknownTotal = 0;
+        for (int v : st.unknownExt.values()) unknownTotal += v;
+        if (unknownTotal >= 20 || (st.videosFound == 0 && unknownTotal > 0))
+            sb.append("\n  未识别扩展名：").append(Core.topCounts(st.unknownExt, 6, true));
+        if (Core.systemicFailure(st.dirsOk, st.skippedDirs, st.videosFound)
+                && st.videosFound > 0)
+            sb.append("\n  ⚠ 子目录失败率异常高，这次入库不完整");
+        return sb.toString();
+    }
+
+    // Scan one source into out.
+    // Throughput first (v0.4.4): CD2/115 per-directory PROPFIND RTT can be
+    // ~5s, so Depth:1 BFS at 3-way was ~35 dirs/min on a 2000-film
+    // library. Try Depth:infinity once (streaming parse, completeness
+    // validated); if the server rejects/ignores/truncates it, fall back
+    // to BFS with adaptive concurrency 3->10 (429/403 cuts it back).
+    // .nfo reads are deferred until traversal finishes, then run in the
+    // background — they never compete with directory listing.
+    // Caps are runaway protection only (30k dirs/items, depth 10) and
+    // every skip path is counted into ScanStats for the summary.
+    // Root failure / systemic sub-folder failure throws (caller keeps
+    // the old library); a few bad sub-folders are counted and skipped.
+    ScanStats scanSource(Source src, List<Core.Item> out, int alreadyFound,
+                         Map<String, Core.Item> oldByUrl,
+                         java.util.function.Consumer<List<Core.Item>> onBatch,
+                         java.util.function.Consumer<String> onProgress,
+                         ScanStats st, ScanJob job, boolean resumeCurrent) throws Exception {
+        String root = Core.normalizeRoot(src.url);
+        String auth = authOf(src);
+        int[] params = Core.scanParams(job.cp.speed);
+        ReqGate gate = new ReqGate(params[3]);
+        // out is already a synchronized list (job.currentMine); use it
+        // directly so checkpoint snapshots can copy under the same mutex.
+        List<Core.Item> sink = out;
+        java.util.Set<String> seenUrls =
+                java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        java.util.Set<String> resumeSeen = new java.util.HashSet<>();
+        List<Core.Item> nfoQueue =
+                java.util.Collections.synchronizedList(new ArrayList<>());
+        synchronized (sink) {
+            for (Core.Item it : sink) {
+                seenUrls.add(it.videoUrl);
+                resumeSeen.add(it.videoUrl);
+                if (!it.nfoUrl.isEmpty() && !it.nfoChecked) nfoQueue.add(it);
+            }
+        }
+        Object lock = job.statsLock;
+        String resumeMode = resumeCurrent ? job.cp.mode : "pending";
+        List<Core.ScanDir> resumePending = resumeCurrent
+                ? new ArrayList<>(job.cp.pendingDirs) : null;
+        List<Core.ScanDir> resumeVisited = resumeCurrent
+                ? new ArrayList<>(job.cp.visitedDirs) : null;
+
+        boolean viaInfinity = false;
+        if (resumeCurrent && resumeMode.equals("bfs")) {
+            // Checkpoint already fell back to BFS: go straight to the
+            // pending queue, do not waste another infinity attempt.
+            scanBfs(src, root, auth, params, gate, sink, seenUrls, resumeSeen,
+                    nfoQueue, oldByUrl, alreadyFound, onBatch, onProgress,
+                    st, lock, job, resumePending, resumeVisited);
+        } else {
+            viaInfinity = tryInfinity(src, root, auth, sink, seenUrls, resumeSeen,
+                    nfoQueue, oldByUrl, onBatch, onProgress, st, lock, job);
+            if (!viaInfinity) {
+                if (ScanService.stopRequested) throw new Exception("SCAN_CANCELLED");
+                scanBfs(src, root, auth, params, gate, sink, seenUrls, resumeSeen,
+                        nfoQueue, oldByUrl, alreadyFound, onBatch, onProgress,
+                        st, lock, job, null, null);
+            }
+        }
+        if (ScanService.stopRequested) throw new Exception("SCAN_CANCELLED");
+        if (sink.isEmpty() && st.skippedDirs > 0)
+            throw new Exception("子目录大批失败（" + st.skippedDirs + " 个），没扫到影片"
+                    + (st.failReasons.isEmpty() ? ""
+                            : "：" + Core.topCounts(st.failReasons, 4, false)));
+        // Deferred .nfo fill-in via the paced backfill manager:
+        // bounded, pausable, batch-merged, progress on the home card.
+        st.nfoPending = nfoQueue.size();
+        enqueueNfoBackfill(new ArrayList<>(nfoQueue));
+        return st;
+    }
+
+    /** One video file -> wall item. Counts diagnostics; returns true if added. */
+    boolean addScanVideo(Source src, String root, String rel, Core.Entry v,
+                         List<String> siblings, Map<String, Core.Entry> byName,
+                         Map<String, Core.Item> oldByUrl, List<Core.Item> sink,
+                         java.util.Set<String> seenUrls,
+                         java.util.Set<String> resumeSeen, List<Core.Item> nfoQueue,
+                         ScanStats st, Object lock) {
+        String videoUrl = Core.joinUrl(root, rel);
+        // Already found before the interruption: keep the checkpoint copy,
+        // do not re-add or double-count it on resume.
+        if (resumeSeen != null && resumeSeen.contains(videoUrl)) return false;
+        synchronized (lock) { st.videosFound++; }
+        int depth = rel.split("/").length - 1;
+        if (!Core.scanDepthAllowed(depth)) {
+            synchronized (lock) { st.depthSkipped++; }
+            return false;
+        }
+        if (!seenUrls.add(videoUrl)) {
+            synchronized (lock) { st.duplicateSkipped++; }
+            return false;
+        }
+        if (sink.size() >= Core.MAX_SCAN_ITEMS) {
+            synchronized (lock) { st.capSkippedItems++; st.capHit = true; }
+            return false;
+        }
+        Core.Item it = new Core.Item();
+        it.srcId = src.id; it.srcName = src.name;
+        it.fileName = v.name();
+        it.videoUrl = videoUrl;
+        String parentRel = rel.contains("/")
+                ? rel.substring(0, rel.lastIndexOf('/')) : "";
+        String nfoName = Core.pickNfo(siblings, v.name());
+        if (nfoName != null) {
+            it.nfoUrl = Core.joinUrl(root,
+                    parentRel.isEmpty() ? nfoName : parentRel + "/" + nfoName);
+            Core.Entry nfoEntry = byName.get(nfoName.toLowerCase(java.util.Locale.ROOT));
+            if (nfoEntry != null) {
+                it.nfoSize = nfoEntry.size;
+                it.nfoModified = nfoEntry.modified;
+            }
+        }
+        String subName = Core.pickSubtitle(v.name(), siblings);
+        if (subName != null) {
+            it.subtitleName = subName;
+            it.subtitleUrl = Core.joinUrl(root,
+                    parentRel.isEmpty() ? subName : parentRel + "/" + subName);
+        }
+        String poster = Core.pickPoster(v.name(), siblings);
+        if (poster != null)
+            it.posterUrl = Core.joinUrl(root,
+                    parentRel.isEmpty() ? poster : parentRel + "/" + poster);
+        List<String> segs = new ArrayList<>();
+        for (String seg : rel.split("/")) if (!seg.isEmpty()) segs.add(seg);
+        it.category = Core.categoryOf(segs);
+        it.modified = v.modified; it.size = v.size;
+        String folder = segs.size() >= 2 ? segs.get(segs.size() - 2) : "";
+        it.title = !folder.isEmpty() ? folder : Core.baseName(v.name());
+        Core.Item old = oldByUrl.get(it.videoUrl);
+        boolean reuse = old != null && Core.canReuseNfo(
+                old.size, old.modified, it.size, it.modified,
+                old.nfoSize, old.nfoModified, it.nfoSize, it.nfoModified,
+                old.nfoChecked, old.nfoUrl.equals(it.nfoUrl));
+        if (reuse || (old != null && !old.plot.isEmpty()
+                && old.nfoUrl.equals(it.nfoUrl))) {
+            // Keep old metadata on the wall; fresh poster/subtitle/category win.
+            it.title = old.title; it.year = old.year;
+            it.plot = old.plot; it.actors = old.actors;
+            it.genres = old.genres; it.rating = old.rating;
+            it.runtime = old.runtime;
+            if (reuse) {
+                it.nfoChecked = true;
+                synchronized (lock) { st.reused++; }
+            }
+        }
+        sink.add(it);
+        if (!reuse && nfoName != null) nfoQueue.add(it);
+        return true;
+    }
+
+    void countUnknownFile(String name, ScanStats st, Object lock) {
+        synchronized (lock) {
+            st.filesSeen++;
+            if (!Core.isSidecar(name)) {
+                String e = Core.ext(name);
+                st.unknownExt.merge(e.isEmpty() ? "(无扩展名)" : e, 1, Integer::sum);
+            }
+        }
+    }
+
+    /** Depth:infinity attempt. Returns true only if a complete recursive
+     *  listing was obtained and processed; otherwise records why in
+     *  st.infinityNote and the caller falls back to BFS. */
+    boolean tryInfinity(Source src, String root, String auth,
+                        List<Core.Item> sink, java.util.Set<String> seenUrls,
+                        java.util.Set<String> resumeSeen,
+                        List<Core.Item> nfoQueue, Map<String, Core.Item> oldByUrl,
+                        java.util.function.Consumer<List<Core.Item>> onBatch,
+                        java.util.function.Consumer<String> onProgress,
+                        ScanStats st, Object lock, ScanJob job) {
+        // Checkpoint first: if the app is updated/killed during the long
+        // infinity request, resume retries infinity (then BFS fallback),
+        // with already-found items deduped by videoUrl.
+        updateCheckpointQueue(job, "infinity", rootScanDirs(), rootScanDirs());
+        maybeWriteCheckpoint(job, true, false);
+        String badKey = "infBad_" + src.id + "_" + root.hashCode();
+        long badAt = prefs.getLong(badKey, 0);
+        if (System.currentTimeMillis() - badAt < 24L * 3600 * 1000) {
+            st.infinityNote = "一次递归列全库此前不支持/失败，24 小时内不再试，逐目录扫";
+            return false;
+        }
+        onProgress.accept("正在扫描「" + src.name + "」· 尝试一次递归列全库…");
+        Core.HttpResult res;
+        try {
+            res = Core.propfindInfinity(Core.encodeUrl(root) + "/", auth, 90000);
+        } catch (Exception ex) {
+            if (ScanService.stopRequested) return false;
+            st.infinityNote = "一次递归列全库失败（" + Core.failReasonException(ex)
+                    + "），已回退逐目录扫";
+            prefs.edit().putLong(badKey, System.currentTimeMillis()).apply();
+            return false;
+        }
+        List<Core.Entry> entries = res.entries == null
+                ? new ArrayList<>() : res.entries;
+        int directDirs = 0, deeper = 0, unmapped = 0;
+        Map<Core.Entry, String> relOf = new java.util.IdentityHashMap<>();
+        for (Core.Entry e : entries) {
+            String rel = Core.childRel(e.href, root);
+            if (rel == null) { unmapped++; continue; }
+            if (rel.isEmpty()) continue;
+            relOf.put(e, rel);
+            if (rel.contains("/")) deeper++;
+            else if (e.isDir) directDirs++;
+        }
+        boolean usable = Core.infinityUsable(res.code, res.completeBody,
+                res.sawMultistatusClose, entries.size(), directDirs, deeper, unmapped)
+                && !res.truncated;
+        if (!usable) {
+            String why;
+            if (res.code < 200 || res.code >= 300) why = Core.failReasonHttp(res.code);
+            else if (res.truncated) why = "列表过大被截断";
+            else if (!res.completeBody || !res.sawMultistatusClose) why = "列表不完整";
+            else if (directDirs > 0 && deeper == 0) why = "服务端只回了第一层";
+            else if (entries.isEmpty()) why = "空列表";
+            else why = "路径对不上";
+            st.infinityNote = "一次递归列全库不可用（" + why + "），已回退逐目录扫";
+            prefs.edit().putLong(badKey, System.currentTimeMillis()).apply();
+            return false;
+        }
+        st.method = "Depth infinity 一次递归列全库";
+        // Group siblings per parent folder for poster/.nfo/subtitle picks.
+        Map<String, List<String>> sibNames = new HashMap<>();
+        Map<String, Map<String, Core.Entry>> sibByName = new HashMap<>();
+        java.util.Set<String> dirSet = new java.util.HashSet<>();
+        List<Core.Entry> files = new ArrayList<>();
+        for (Map.Entry<Core.Entry, String> en : relOf.entrySet()) {
+            Core.Entry e = en.getKey();
+            String rel = en.getValue();
+            if (e.isDir) { dirSet.add(rel); continue; }
+            files.add(e);
+            String parent = rel.contains("/")
+                    ? rel.substring(0, rel.lastIndexOf('/')) : "";
+            sibNames.computeIfAbsent(parent, k -> new ArrayList<>()).add(e.name());
+            sibByName.computeIfAbsent(parent, k -> new HashMap<>())
+                    .put(e.name().toLowerCase(java.util.Locale.ROOT), e);
+        }
+        synchronized (lock) {
+            st.dirs = dirSet.size() + 1;
+            st.dirsOk = st.dirs;
+            if (st.dirs > Core.MAX_SCAN_DIRS) st.capHit = true;
+        }
+        int sinceBatch = 0;
+        for (Core.Entry e : files) {
+            if (ScanService.stopRequested) return true;
+            String rel = relOf.get(e);
+            if (!Core.isVideo(e.name())) { countUnknownFile(e.name(), st, lock); continue; }
+            synchronized (lock) { st.filesSeen++; }
+            String parent = rel.contains("/")
+                    ? rel.substring(0, rel.lastIndexOf('/')) : "";
+            boolean added = addScanVideo(src, root, rel, e,
+                    sibNames.getOrDefault(parent, new ArrayList<>()),
+                    sibByName.getOrDefault(parent, new HashMap<>()),
+                    oldByUrl, sink, seenUrls, resumeSeen, nfoQueue, st, lock);
+            if (added && ++sinceBatch >= 200) {
+                sinceBatch = 0;
+                synchronized (sink) { onBatch.accept(new ArrayList<>(sink)); }
+                maybeWriteCheckpoint(job, false, false);
+            }
+        }
+        synchronized (sink) { onBatch.accept(new ArrayList<>(sink)); }
+        onProgress.accept("正在扫描「" + src.name + "」· 一次递归列全库完成 · 已找到 "
+                + sink.size() + " 部");
+        return true;
+    }
+
+    /** Depth:1 BFS fallback with adaptive concurrency + checkpoint queue. */
+    void scanBfs(Source src, String root, String auth, int[] params, ReqGate gate,
+                 List<Core.Item> sink, java.util.Set<String> seenUrls,
+                 java.util.Set<String> resumeSeen,
+                 List<Core.Item> nfoQueue, Map<String, Core.Item> oldByUrl,
+                 int alreadyFound,
+                 java.util.function.Consumer<List<Core.Item>> onBatch,
+                 java.util.function.Consumer<String> onProgress,
+                 ScanStats st, Object lock, ScanJob job,
+                 List<Core.ScanDir> resumePending,
+                 List<Core.ScanDir> resumeVisited) throws Exception {
+        boolean resumedBfs = resumePending != null;
+        st.method = (params[1] > 1 ? "逐目录扫（自适应并发）" : "逐目录扫（串行）")
+                + (resumedBfs ? "（断点续扫）" : "");
+        java.util.concurrent.ExecutorService dirPool =
+                Executors.newFixedThreadPool(params[1]);
+        java.util.concurrent.atomic.AtomicInteger pendingDirs =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger queuedDirs =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger submittedDirs =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.Set<String> visited =
+                java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        Map<String, Integer> visitedDepth = new java.util.concurrent.ConcurrentHashMap<>();
+        Map<String, DirTask> allTasks = new java.util.concurrent.ConcurrentHashMap<>();
+        java.util.Set<String> doneDirs =
+                java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        if (resumeVisited != null) {
+            for (Core.ScanDir d : resumeVisited) {
+                visited.add(d.rel);
+                visitedDepth.put(d.rel, d.depth);
+            }
+            submittedDirs.set(visited.size());
+            java.util.Set<String> pendingRels = new java.util.HashSet<>();
+            if (resumePending != null)
+                for (Core.ScanDir d : resumePending) pendingRels.add(d.rel);
+            for (String rel : visited)
+                if (!pendingRels.contains(rel)) doneDirs.add(rel);
+        }
+        Exception[] rootError = {null};
+        long t0 = System.currentTimeMillis();
+        long[] lastProgAt = {0};
+        int sessionBaseDirs;
+        synchronized (lock) { sessionBaseDirs = st.dirs; }
+        Core.AdaptiveConcurrency adaptive =
+                new Core.AdaptiveConcurrency(params[0], params[1]);
+        int[] active = {0};
+        synchronized (lock) {
+            st.maxConcurrency = Math.max(st.maxConcurrency, adaptive.limit);
+        }
+
+        class Submitter {
+            void snapshotQueue() {
+                List<Core.ScanDir> pending = new ArrayList<>();
+                for (DirTask t : allTasks.values())
+                    if (!doneDirs.contains(t.rel))
+                        pending.add(new Core.ScanDir(t.rel, t.depth));
+                List<Core.ScanDir> visitedList = new ArrayList<>();
+                for (Map.Entry<String, Integer> e : visitedDepth.entrySet())
+                    visitedList.add(new Core.ScanDir(e.getKey(), e.getValue()));
+                java.util.Comparator<Core.ScanDir> byDepthRel = (a, b) ->
+                        a.depth != b.depth ? Integer.compare(a.depth, b.depth)
+                                : a.rel.compareTo(b.rel);
+                Collections.sort(pending, byDepthRel);
+                Collections.sort(visitedList, byDepthRel);
+                updateCheckpointQueue(job, "bfs", pending, visitedList);
+            }
+            void submit(DirTask cur) { submit(cur, false); }
+            void submit(DirTask cur, boolean alreadyVisited) {
+                if (!Core.scanDepthAllowed(cur.depth)) {
+                    synchronized (lock) { st.depthSkipped++; }
+                    return;
+                }
+                if (!alreadyVisited && !visited.add(cur.rel)) return;
+                visited.add(cur.rel);
+                visitedDepth.put(cur.rel, cur.depth);
+                if (!alreadyVisited
+                        && (submittedDirs.get() >= Core.MAX_SCAN_DIRS
+                                || sink.size() >= Core.MAX_SCAN_ITEMS)) {
+                    synchronized (lock) { st.capSkippedDirs++; st.capHit = true; }
+                    return;
+                }
+                allTasks.put(cur.rel, cur);
+                if (!alreadyVisited) submittedDirs.incrementAndGet();
+                pendingDirs.incrementAndGet();
+                queuedDirs.incrementAndGet();
+                dirPool.execute(() -> {
+                    queuedDirs.decrementAndGet();
+                    boolean slotHeld = false;
+                    boolean completedTask = false;
+                    try {
+                        // Adaptive slot: at most adaptive.limit requests live.
+                        synchronized (lock) {
+                            while (active[0] >= adaptive.limit
+                                    && !ScanService.stopRequested
+                                    && rootError[0] == null)
+                                lock.wait(200);
+                            if (ScanService.stopRequested || rootError[0] != null)
+                                return;
+                            active[0]++; slotHeld = true;
+                        }
+                        synchronized (lock) { st.dirs++; }
+                        long reqT0 = System.currentTimeMillis();
+                        Core.HttpResult res = null;
+                        int code = -1;
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            gate.awaitTurn();
+                            try {
+                                res = Core.propfind(Core.encodeUrl(cur.url) + "/", auth);
+                                code = res.code;
+                            } catch (Exception netEx) {
+                                // Timeout / reset: CD2 under load. Back off
+                                // and retry instead of dropping the folder.
+                                if (attempt == 2 || ScanService.stopRequested)
+                                    throw netEx;
+                                synchronized (lock) {
+                                    st.backoffs++;
+                                    adaptive.onRateLimited();
+                                }
+                                gate.penalize();
+                                sleepCancellable(attempt == 0 ? 2000 : 5000);
+                                continue;
+                            }
+                            if (code != 429 && code != 403
+                                    && code != 500 && code != 503) break;
+                            synchronized (lock) {
+                                st.backoffs++;
+                                adaptive.onRateLimited();
+                            }
+                            gate.penalize();
+                            if (attempt < 2) sleepCancellable(attempt == 0 ? 3000 : 6000);
+                        }
+                        if (code < 200 || code >= 300)
+                            throw new Exception("HTTP " + code + "（"
+                                    + Core.failReasonHttp(code) + "）");
+                        List<Core.Entry> entries = Core.parsePropfind(res.body);
+                        synchronized (lock) {
+                            st.dirsOk++;
+                            adaptive.onSuccess(System.currentTimeMillis() - reqT0);
+                            st.maxConcurrency = Math.max(st.maxConcurrency, adaptive.limit);
+                            lock.notifyAll();
+                        }
+                        List<String> siblings = new ArrayList<>();
+                        Map<String, Core.Entry> byName = new HashMap<>();
+                        List<Core.Entry> videos = new ArrayList<>();
+                        Map<Core.Entry, String> videoRel = new java.util.IdentityHashMap<>();
+                        for (Core.Entry e : entries) {
+                            String remainder = Core.childRel(e.href, cur.url);
+                            if (remainder == null) remainder = e.name();
+                            if (remainder.isEmpty()) continue;
+                            String name = e.name();
+                            if (name.isEmpty()) continue;
+                            String childRel = cur.rel.isEmpty()
+                                    ? remainder : cur.rel + "/" + remainder;
+                            int childDepth = cur.depth
+                                    + remainder.split("/").length;
+                            if (e.isDir) {
+                                if (Core.scanDepthAllowed(childDepth))
+                                    submit(new DirTask(root + "/" + childRel,
+                                            childRel, childDepth));
+                                else synchronized (lock) { st.depthSkipped++; }
+                            } else {
+                                siblings.add(name);
+                                byName.put(name.toLowerCase(java.util.Locale.ROOT), e);
+                                if (Core.isVideo(name)) {
+                                    videos.add(e);
+                                    videoRel.put(e, childRel);
+                                } else countUnknownFile(name, st, lock);
+                            }
+                        }
+                        for (Core.Entry v : videos) {
+                            if (ScanService.stopRequested) return;
+                            synchronized (lock) { st.filesSeen++; }
+                            addScanVideo(src, root, videoRel.get(v), v, siblings,
+                                    byName, oldByUrl, sink, seenUrls, resumeSeen,
+                                    nfoQueue, st, lock);
+                        }
+                        if (!videos.isEmpty())
+                            synchronized (sink) { onBatch.accept(new ArrayList<>(sink)); }
+                        completedTask = true;
+                    } catch (Exception ex) {
+                        if ("SCAN_CANCELLED".equals(ex.getMessage())
+                                || ScanService.stopRequested) {
+                            // Not done: stays in the checkpoint pending queue.
+                        } else {
+                            String reason;
+                            java.util.regex.Matcher hm = java.util.regex.Pattern
+                                    .compile("^HTTP (\\d+)").matcher(
+                                            String.valueOf(ex.getMessage()));
+                            reason = hm.find()
+                                    ? Core.failReasonHttp(Integer.parseInt(hm.group(1)))
+                                    : Core.failReasonException(ex);
+                            synchronized (lock) {
+                                st.failReasons.merge(reason, 1, Integer::sum);
+                                if (cur.depth == 0) {
+                                    if (rootError[0] == null) rootError[0] = ex;
+                                } else {
+                                    st.skippedDirs++;
+                                    st.failedDirs.add(new Core.FailedDir(
+                                            src.id, cur.rel, cur.depth, reason));
+                                    completedTask = true; // counted + skipped
+                                }
+                            }
+                        }
+                    } finally {
+                        if (completedTask) doneDirs.add(cur.rel);
+                        if (slotHeld) synchronized (lock) {
+                            active[0]--; lock.notifyAll();
+                        }
+                        pendingDirs.decrementAndGet();
+                        long now = System.currentTimeMillis();
+                        boolean due;
+                        synchronized (lock) {
+                            due = now - lastProgAt[0] >= 800;
+                            if (due) lastProgAt[0] = now;
+                        }
+                        if (due && !ScanService.stopRequested) {
+                            int done, failed, limit;
+                            boolean cap;
+                            synchronized (lock) {
+                                done = st.dirs; failed = st.skippedDirs;
+                                limit = adaptive.limit; cap = st.capHit;
+                            }
+                            int queued = queuedDirs.get()
+                                    + Math.max(0, pendingDirs.get() - 1);
+                            long sessionDone = Math.max(0, done - sessionBaseDirs);
+                            long perMin = sessionDone * 60000L
+                                    / Math.max(1, now - t0);
+                            String eta = "";
+                            if (perMin > 0 && queued > 0) {
+                                long etaMin = (queued + perMin - 1) / perMin;
+                                eta = etaMin <= 1 ? " · 约还需不到1分钟"
+                                        : " · 约还需 " + etaMin + " 分钟";
+                            }
+                            onProgress.accept("正在扫描「" + src.name
+                                    + "」· 已扫文件夹 " + done + " · 待扫 " + queued
+                                    + " · 已找到 " + (alreadyFound + sink.size())
+                                    + " 部 · 约 " + perMin + " 文件夹/分钟"
+                                    + " · 并发 " + limit
+                                    + (failed > 0 ? " · 失败 " + failed : "")
+                                    + (cap ? " · ⚠已达保护上限" : "") + eta);
+                        }
+                        if (checkpointDue(job) || ScanService.stopRequested) {
+                            snapshotQueue();
+                            maybeWriteCheckpoint(job, false, false);
+                        }
+                        synchronized (lock) { lock.notifyAll(); }
+                    }
+                });
+            }
+        }
+        Submitter submitter = new Submitter();
+        if (resumedBfs && resumePending != null && !resumePending.isEmpty()) {
+            for (Core.ScanDir d : resumePending)
+                submitter.submit(new DirTask(
+                        d.rel.isEmpty() ? root : root + "/" + d.rel,
+                        d.rel, d.depth), true);
+        } else {
+            submitter.submit(new DirTask(root, "", 0));
+        }
+        submitter.snapshotQueue();
+        maybeWriteCheckpoint(job, true, false);
+        synchronized (lock) {
+            while (pendingDirs.get() > 0 && !ScanService.stopRequested
+                    && rootError[0] == null)
+                lock.wait(250);
+        }
+        dirPool.shutdownNow();
+        if (ScanService.stopRequested || rootError[0] != null) {
+            // Latest pending queue, forced out before the caller summarises.
+            submitter.snapshotQueue();
+            maybeWriteCheckpoint(job, true, false);
+        }
+        if (ScanService.stopRequested) throw new Exception("SCAN_CANCELLED");
+        if (rootError[0] != null) throw rootError[0];
+        if (params[1] > 1)
+            st.method = "逐目录扫（自适应并发，最高 " + st.maxConcurrency + " 路）"
+                    + (resumedBfs ? "（断点续扫）" : "");
+    }
+
+    void sleepCancellable(long ms) throws Exception {
+        for (long slept = 0; slept < ms; slept += 250) {
+            if (ScanService.stopRequested) throw new Exception("SCAN_CANCELLED");
+            Thread.sleep(Math.min(250, ms - slept));
+        }
+    }
+
+    // ---------- Posters ----------
+    // Root cause of "海报没出全" (v0.3.9): the grid is sized to ALL rows
+    // inside the page ScrollView, so a big library binds every cell at once;
+    // rows + grid + scan live-merge rebinds each enqueued a duplicate
+    // download into a 3-thread FIFO queue with no dedup and no retry, so
+    // visible posters sat behind hundreds of duplicates and any failure
+    // (429/timeout/oversize) left a permanent placeholder.
+    // Fix: in-flight dedup, visible-first lazy start, scroll-stop refill,
+    // gentle prefetch, one retry with backoff, sampled decode, distinct
+    // loading/failure placeholders with tap-to-retry.
+    void loadPoster(Core.Item it, ImageView iv) { loadPoster(it, iv, 360); }
+    void loadPoster(Core.Item it, ImageView iv, int maxW) { loadPoster(it, iv, maxW, false); }
+    void loadPoster(Core.Item it, ImageView iv, int maxW, boolean plainFace) {
+        loadPoster(it, iv, maxW, plainFace, 0);
+    }
+    // Detail poster: bitmap is shown full-width and uncropped. Real bitmaps
+    // resize the view to their own aspect (no letterbox bars); placeholders
+    // keep the standard 2:3 box so the page does not jump while loading.
+    void setPosterBitmap(ImageView iv, Bitmap bmp, int aspectWidth, boolean real) {
+        iv.setImageBitmap(bmp);
+        if (!real || aspectWidth <= 0 || bmp == null) return;
+        int h = Core.detailPosterHeight(aspectWidth, bmp.getWidth(), bmp.getHeight());
+        ViewGroup.LayoutParams lp = iv.getLayoutParams();
+        if (lp != null && (lp.width != aspectWidth || Math.abs(lp.height - h) > 1)) {
+            lp.width = aspectWidth;
+            lp.height = h;
+            iv.setLayoutParams(lp);
+        }
+    }
+    void loadPoster(Core.Item it, ImageView iv, int maxW, boolean plainFace, int aspectWidth) {
+        String key = it.posterUrl + "|" + maxW;
+        iv.setTag(key);
+        iv.setOnClickListener(null); iv.setClickable(false);
+        if (it.demo) {
+            posterViews.remove(iv);
+            setPosterBitmap(iv, demoPoster(it), aspectWidth, true);
+            return;
+        }
+        if (it.posterUrl.isEmpty()) {
+            posterViews.remove(iv);
+            setPosterBitmap(iv, plainFace ? plainDisc() : placeholder(it.title, 2),
+                    aspectWidth, false);
+            return;
+        }
+        PosterReq req = new PosterReq(it, maxW, plainFace, key);
+        req.aspectWidth = aspectWidth;
+        posterViews.put(iv, req);
+        Bitmap cached = memCache.get(key);
+        if (cached == null) cached = memCache.get(it.posterUrl + "|900");
+        if (cached != null && maxW <= 900) {
+            req.state = 2; setPosterBitmap(iv, cached, aspectWidth, true); return;
+        }
+        Bitmap small = memCache.get(it.posterUrl + "|360");
+        if (small != null) setPosterBitmap(iv, small, aspectWidth, true);
+        else setPosterBitmap(iv, plainFace ? plainDisc() : placeholder(it.title, 0),
+                aspectWidth, false);
+        // Start after layout so visibility is known; offscreen cells wait
+        // for scroll-stop refill / prefetch instead of flooding the queue.
+        iv.post(() -> {
+            if (!key.equals(iv.getTag())) return;
+            if (maxW > 360 || plainFace || isPosterVisible(iv)) startPoster(iv, req, false);
+            else scheduleRefill(700);
+        });
+    }
+    boolean isPosterVisible(ImageView iv) {
+        return iv.isAttachedToWindow() && iv.isShown()
+                && iv.getGlobalVisibleRect(new Rect());
+    }
+    // Scroll stopped (or idle tick): start every visible pending poster,
+    // retry visible failures older than 15s, then gently prefetch a few
+    // offscreen ones so a big library eventually fills in completely.
+    // Prefetch pauses while playing (bandwidth) or scanning (115 requests).
+    void refillVisiblePosters() {
+        long refillNow = System.currentTimeMillis();
+        if (scanning && refillNow - lastPosterRefillAt < 2000) {
+            scheduleRefill(2000 - (refillNow - lastPosterRefillAt));
+            return;
+        }
+        lastPosterRefillAt = refillNow;
+        List<Map.Entry<ImageView, PosterReq>> snap;
+        synchronized (posterViews) { snap = new ArrayList<>(posterViews.entrySet()); }
+        long now = System.currentTimeMillis();
+        int prefetch = 0; boolean anyPending = false;
+        for (Map.Entry<ImageView, PosterReq> e : snap) {
+            ImageView iv = e.getKey(); PosterReq req = e.getValue();
+            if (iv == null || req == null) continue;
+            if (!iv.isAttachedToWindow()) { posterViews.remove(iv); continue; }
+            if (!req.key.equals(iv.getTag())) continue;
+            if (req.state == 0) {
+                anyPending = true;
+                if (isPosterVisible(iv)) startPoster(iv, req, false);
+                else if (!inPlayer && !scanning && prefetch < 4) { prefetch++; startPoster(iv, req, false); }
+            } else if (req.state == 3 && isPosterVisible(iv)) {
+                Long fa = posterFailAt.get(req.key);
+                if (fa == null || now - fa > 15_000) { req.state = 0; startPoster(iv, req, false); }
+                else anyPending = true;
+            }
+        }
+        if (anyPending) scheduleRefill(1200);
+    }
+    void startPoster(ImageView iv, PosterReq req, boolean force) {
+        if (req.state == 1 || req.state == 2) return;
+        if (!force) {
+            Long fa = posterFailAt.get(req.key);
+            if (fa != null && System.currentTimeMillis() - fa < 15_000) {
+                req.state = 3; showPosterFailure(iv, req); return;
+            }
+        }
+        req.state = 1;
+        synchronized (posterWaiters) {
+            List<ImageView> ws = posterWaiters.get(req.key);
+            if (ws != null) { // same poster already downloading: just wait
+                if (!ws.contains(iv)) ws.add(iv);
+                return;
+            }
+            ws = new ArrayList<>(); ws.add(iv);
+            posterWaiters.put(req.key, ws);
+        }
+        Core.Item it = req.item; int maxW = req.maxW; String key = req.key;
+        posterPool.execute(() -> {
+            Bitmap bmp = fetchPoster(it, maxW, key);
+            if (bmp != null) { memCache.put(key, bmp); posterFailAt.remove(key); }
+            else posterFailAt.put(key, System.currentTimeMillis());
+            List<ImageView> ws;
+            synchronized (posterWaiters) { ws = posterWaiters.remove(key); }
+            Bitmap fb = bmp;
+            ui.post(() -> {
+                if (ws == null) return;
+                for (ImageView w : ws) {
+                    if (!key.equals(w.getTag())) continue;
+                    PosterReq r = posterViews.get(w);
+                    if (fb != null) {
+                        if (r != null) r.state = 2;
+                        w.setOnClickListener(null); w.setClickable(false);
+                        setPosterBitmap(w, fb, r == null ? 0 : r.aspectWidth, true);
+                    } else if (r != null) {
+                        r.state = 3; showPosterFailure(w, r);
+                    }
+                }
+                scheduleRefill(400); // keep the pipeline moving / prefetching
+            });
+        });
+    }
+    void showPosterFailure(ImageView iv, PosterReq req) {
+        if (req.plainFace) { iv.setImageBitmap(plainDisc()); return; }
+        Bitmap small = memCache.get(req.item.posterUrl + "|360");
+        if (small != null && req.maxW > 360) {
+            setPosterBitmap(iv, small, req.aspectWidth, true);
+            return;
+        }
+        setPosterBitmap(iv, placeholder(req.item.title, 1), req.aspectWidth, false);
+        iv.setClickable(true);
+        iv.setOnClickListener(v -> {
+            iv.setOnClickListener(null); iv.setClickable(false);
+            setPosterBitmap(iv, placeholder(req.item.title, 0), req.aspectWidth, false);
+            req.state = 0; startPoster(iv, req, true); // tap = retry now
+        });
+    }
+    // Disk cache first (incl. the other size as an interim), then network
+    // with one retry. Network starts are staggered >=50ms apart across the
+    // 5 poster threads so 115/CD2 never sees a burst.
+    Bitmap fetchPoster(Core.Item it, int maxW, String key) {
+        try {
+            File f = new File(getCacheDir(), "p_" + md5(key));
+            if (f.exists()) {
+                Bitmap b = decodeFileSampled(f, maxW);
+                if (b != null) return b;
+                f.delete(); // corrupt cache entry: refetch below
+            }
+            File alt = new File(getCacheDir(), "p_" + md5(it.posterUrl + "|" + (maxW > 360 ? 360 : 900)));
+            if (alt.exists() && maxW <= 360) {
+                Bitmap b = decodeFileSampled(alt, maxW);
+                if (b != null) return b;
+            }
+        } catch (Exception ignored) {}
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int code = -1;
+            try {
+                synchronized (posterWaiters) {
+                    long wait = lastPosterNetAt + 50 - System.currentTimeMillis();
+                    if (wait > 0) Thread.sleep(wait);
+                    lastPosterNetAt = System.currentTimeMillis();
+                }
+                HttpURLConnection c = conn(it.posterUrl, "GET", authFor(it));
+                c.setConnectTimeout(6000); c.setReadTimeout(12000);
+                code = c.getResponseCode();
+                if (code == 200) {
+                    byte[] data = readBytes(c.getInputStream(), 16_000_000);
+                    Bitmap bmp = decodeSampled(data, maxW);
+                    if (bmp != null) {
+                        bmp = scaleDown(bmp, maxW);
+                        try {
+                            File f = new File(getCacheDir(), "p_" + md5(key));
+                            FileOutputStream fos = new FileOutputStream(f);
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos); fos.close();
+                        } catch (Exception ignored) {}
+                        return bmp;
+                    }
+                }
+            } catch (Exception ignored) {}
+            if (attempt == 0) {
+                try { Thread.sleep(code == 429 || code == 503 ? 2500 : 800); }
+                catch (InterruptedException ignored) {}
+            }
+        }
+        return null;
+    }
+    // Bounds-first sampled decode: a huge poster.jpg no longer decodes at
+    // full resolution (OOM / >6MB truncation used to fail silently).
+    Bitmap decodeSampled(byte[] data, int maxW) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+        int maxH = maxW * 2;
+        int sample = 1;
+        while (o.outWidth / (sample * 2) >= maxW
+                || o.outHeight / (sample * 2) >= maxH) sample *= 2;
+        o.inJustDecodeBounds = false; o.inSampleSize = sample;
+        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        return b == null ? null : scaleDown(b, maxW);
+    }
+    Bitmap decodeFileSampled(File f, int maxW) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+        if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+        int maxH = maxW * 2;
+        int sample = 1;
+        while (o.outWidth / (sample * 2) >= maxW
+                || o.outHeight / (sample * 2) >= maxH) sample *= 2;
+        o.inJustDecodeBounds = false; o.inSampleSize = sample;
+        Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+        return b == null ? null : scaleDown(b, maxW);
+    }
+    byte[] readBytes(InputStream in, int limit) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        while ((n = in.read(buf)) > 0) { bos.write(buf, 0, n); if (bos.size() > limit) break; }
+        return bos.toByteArray();
+    }
+    Bitmap scaleDown(Bitmap b, int maxW) {
+        int maxH = maxW * 2;
+        if (b.getWidth() <= maxW && b.getHeight() <= maxH) return b;
+        double scale = Math.min((double) maxW / b.getWidth(),
+                (double) maxH / b.getHeight());
+        int w = Math.max(1, (int) Math.round(b.getWidth() * scale));
+        int h = Math.max(1, (int) Math.round(b.getHeight() * scale));
+        return Bitmap.createScaledBitmap(b, w, h, true);
+    }
+    String md5(String s) {
+        try {
+            byte[] d = MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : d) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (Exception e) { return String.valueOf(s.hashCode()); }
+    }
+    Bitmap placeholder(String title) { return placeholder(title, 2); }
+    // state: 0 loading （加载中） 1 failed （点按重试） 2 no poster （无海报）.
+    // Dark gradient + big first character + title, cached per title+state
+    // (generating a 360x540 bitmap on every bind was itself a jank source).
+    Bitmap placeholder(String title, int state) {
+        String t = title == null ? "" : title.trim();
+        String ck = state + "|" + t;
+        synchronized (placeholderCache) {
+            Bitmap hit = placeholderCache.get(ck);
+            if (hit != null) return hit;
+            if (placeholderCache.size() > 48) placeholderCache.clear();
+        }
+        // 240x360 is plenty for a placeholder and ~55% less memory than
+        // the old 360x540; dozens are alive while scrolling a big wall.
+        Bitmap b = Bitmap.createBitmap(240, 360, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new LinearGradient(0, 0, 0, 360, CARD2, CARD, Shader.TileMode.CLAMP));
+        cv.drawRect(0, 0, 240, 360, p);
+        p.setShader(null);
+        String first = t.isEmpty() ? "影" : new String(Character.toChars(t.codePointAt(0)));
+        p.setColor(state == 0 ? ACC : SUB); p.setTextSize(80); p.setFakeBoldText(true);
+        cv.drawText(first, (240 - p.measureText(first)) / 2, 160, p);
+        p.setFakeBoldText(false); p.setColor(TXT); p.setTextSize(19);
+        for (int i = 0, line = 0; i < t.length() && line < 4; i += 9, line++) {
+            String part = t.substring(i, Math.min(t.length(), i + 9));
+            cv.drawText(part, Math.max(10, (240 - p.measureText(part)) / 2), 213 + line * 27, p);
+        }
+        p.setTextSize(16);
+        p.setColor(state == 1 ? STAR : FAINT);
+        String hint = state == 0 ? "加载中…" : state == 1 ? "海报加载失败 · 点按重试" : "无海报";
+        cv.drawText(hint, (240 - p.measureText(hint)) / 2, 333, p);
+        synchronized (placeholderCache) { placeholderCache.put(ck, b); }
+        return b;
+    }
+    Bitmap demoPoster(Core.Item it) {
+        Bitmap b = memCache.get("demo" + it.demoSeed);
+        if (b != null) return b;
+        b = Bitmap.createBitmap(300, 450, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        int[] cols = {0xFF274156, 0xFF5B2A4A, 0xFF1F4D3A, 0xFF6B3A1F, 0xFF333A6B, 0xFF5A1F1F};
+        int c1 = cols[it.demoSeed % cols.length], c2 = cols[(it.demoSeed + 3) % cols.length];
+        Paint p = new Paint();
+        p.setShader(new LinearGradient(0, 0, 300, 450, c1, c2, Shader.TileMode.CLAMP));
+        cv.drawRect(0, 0, 300, 450, p);
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(Color.WHITE); tp.setTextSize(34); tp.setFakeBoldText(true);
+        String t = it.title;
+        cv.drawText(t, Math.max(16, (300 - tp.measureText(t)) / 2), 220, tp);
+        tp.setTextSize(22); tp.setFakeBoldText(false); tp.setColor(PLAYER_SUB);
+        String y = it.year + " · " + it.category;
+        cv.drawText(y, Math.max(16, (300 - tp.measureText(y)) / 2), 262, tp);
+        memCache.put("demo" + it.demoSeed, b);
+        return b;
+    }
+    List<Core.Item> demoItems() {
+        String[][] d = {
+            {"示例影片 01", "2024", "电影"}, {"示例影片 02", "2023", "电影"},
+            {"示例影片 03", "2025", "剧集"}, {"示例影片 04", "2022", "剧集"},
+            {"示例影片 05", "2024", "纪录片"}, {"示例影片 06", "2021", "电影"},
+            {"示例影片 07", "2025", "动画"}, {"示例影片 08", "2020", "电影"},
+            {"示例影片 09", "2024", "剧集"}, {"示例影片 10", "2023", "纪录片"},
+            {"示例影片 11", "2025", "电影"}, {"示例影片 12", "2019", "动画"}};
+        List<Core.Item> out = new ArrayList<>();
+        for (int i = 0; i < d.length; i++) {
+            Core.Item it = new Core.Item();
+            it.title = d[i][0]; it.year = d[i][1]; it.category = d[i][2];
+            it.plot = "这是演示条目，用来预览海报墙、搜索和详情页。填好 WebDAV 并扫描后，这里会换成你 115 里的真实影片，海报用你自己的 poster.jpg，标题和简介读 .nfo。";
+            it.fileName = "demo" + (i + 1) + ".mp4"; it.demo = true; it.demoSeed = i;
+            it.modified = System.currentTimeMillis() - i * 86400000L;
+            out.add(it);
+        }
+        return out;
+    }
+
+    // ---------- Detail & player ----------
+    // Year + category line without duplication (category often = "Title (Year)").
+    String metaText(Core.Item it) {
+        StringBuilder sb = new StringBuilder();
+        if (!it.year.isEmpty()) sb.append(it.year);
+        String cat = it.category == null ? "" : it.category.trim();
+        boolean dup = cat.isEmpty() || cat.equalsIgnoreCase(it.title)
+                || cat.toLowerCase().startsWith(it.title.toLowerCase())
+                || cat.equals(it.year);
+        if (!dup) { if (sb.length() > 0) sb.append("　"); sb.append(Core.shortCategory(cat)); }
+        return sb.toString();
+    }
+    // Rating/runtime/genre/actor chips; genre & actor chips filter the wall.
+    void fillDetailChips(Core.Item it, LinearLayout box) {
+        box.removeAllViews();
+        List<String[]> chips = new ArrayList<>(); // label, kind, value
+        if (!it.rating.isEmpty()) chips.add(new String[]{"★ " + it.rating, "", ""});
+        if (!it.runtime.isEmpty()) chips.add(new String[]{it.runtime + " 分钟", "", ""});
+        for (String g : Core.splitList(it.genres)) chips.add(new String[]{g, "genre", g});
+        for (String a : Core.splitList(it.actors)) chips.add(new String[]{a, "actor", a});
+        if (chips.isEmpty()) { box.setVisibility(View.GONE); return; }
+        box.setVisibility(View.VISIBLE);
+        LinearLayout row = null;
+        int used = 0;
+        int maxW = getResources().getDisplayMetrics().widthPixels - dp(PAGE_PAD * 2);
+        for (String[] c : chips) {
+            boolean clickable = !c[1].isEmpty();
+            TextView chip = chip(c[0], false);
+            chip.setTextSize(T_SMALL);
+            chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            if (clickable) {
+                chip.setTextColor(ACC);
+                chip.setOnClickListener(v -> {
+                    filterGenre = c[1].equals("genre") ? c[2] : "";
+                    filterActor = c[1].equals("actor") ? c[2] : "";
+                    curCategory = "全部"; curQuery = "";
+                    showHome(0);
+                });
+            }
+            chip.measure(0, 0);
+            int w = chip.getMeasuredWidth() + dp(8);
+            if (row == null || used + w > maxW) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_HORIZONTAL);
+                box.addView(row);
+                used = 0;
+            }
+            row.addView(chip);
+            used += w;
+        }
+    }
+    void showDetail(Core.Item it) {
+        stopVideo();
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        Button bBack = btn("‹ 返回");
+        bBack.setOnClickListener(v -> showHome());
+        LinearLayout backRow = new LinearLayout(this);
+        backRow.addView(bBack);
+        root.addView(backRow);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        iv.setElevation(dp(3));
+        // Near full width inside the page padding (capped only on very wide
+        // screens). Height starts at the standard 2:3 placeholder, then
+        // loadPoster resizes to the real poster aspect: complete, uncropped,
+        // no letterbox bars for portrait or landscape artwork.
+        int w = Math.min(dp(560),
+                getResources().getDisplayMetrics().widthPixels - dp(PAGE_PAD * 2));
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                w, Core.detailPosterHeight(w, 0, 0));
+        ivLp.gravity = Gravity.CENTER_HORIZONTAL;
+        ivLp.setMargins(0, dp(8), 0, dp(4));
+        iv.setLayoutParams(ivLp);
+        roundClip(iv, R_CARD);
+        loadPoster(it, iv, 900, false, w); root.addView(iv);
+        TextView t = tv(it.title, T_TITLE, TXT);
+        t.getPaint().setFakeBoldText(true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8), dp(10), dp(8), dp(6)); root.addView(t);
+        TextView meta = tv(metaText(it), T_BODY, SUB);
+        meta.setGravity(Gravity.CENTER);
+        root.addView(meta);
+        LinearLayout chipsBox = new LinearLayout(this);
+        chipsBox.setOrientation(LinearLayout.VERTICAL);
+        chipsBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        chipsBox.setPadding(0, dp(8), 0, 0);
+        root.addView(chipsBox);
+        fillDetailChips(it, chipsBox);
+        // Play + favourite row. Series: play resumes at the last-watched
+        // episode; duplicates keep this file (lines below switch files).
+        List<Core.Item> grp = groupOf(it);
+        boolean series = isSeriesGroup(grp);
+        Core.Item playTarget = series ? seriesPlayTarget(grp) : it;
+        long pos = prefs.getLong("pos_" + md5(playTarget.videoUrl), 0);
+        boolean targetWatched = isWatched(playTarget);
+        boolean multiSeason = false;
+        if (series) {
+            java.util.Set<Integer> seasons = new java.util.HashSet<>();
+            for (Core.Item x : distinctEpisodes(grp)) seasons.add(Core.episodeOfAny(x)[0]);
+            multiSeason = seasons.size() > 1;
+        }
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        actRow.setPadding(0, dp(12), 0, dp(2));
+        boolean watched = targetWatched;
+        String playLabel;
+        if (Core.isIso(playTarget.fileName)) playLabel = "用其他播放器打开";
+        else if (pos > 5000 && !it.demo && !watched)
+            playLabel = "▶ 继续观看" + (series ? " " + epLabel(playTarget, multiSeason) : "")
+                    + " " + fmtTime(pos);
+        else playLabel = series ? "▶ 播放" + epLabel(playTarget, multiSeason) : "▶ 播放";
+        Button bPlay = btnPrimary(playLabel);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(0, dp(BTN_H_PRIMARY), 2);
+        playLp.setMargins(0, 0, dp(4), 0);
+        bPlay.setLayoutParams(playLp);
+        actRow.addView(bPlay);
+        Button bFav = btn(isFav(it) ? "★ 已收藏" : "☆ 收藏");
+        LinearLayout.LayoutParams favLp = new LinearLayout.LayoutParams(0, dp(BTN_H_PRIMARY), 1);
+        favLp.setMargins(dp(4), 0, 0, 0);
+        bFav.setLayoutParams(favLp);
+        if (isFav(it)) bFav.setTextColor(btnTextColors(STAR));
+        bFav.setOnClickListener(v -> {
+            toggleFav(it);
+            bFav.setText(isFav(it) ? "★ 已收藏" : "☆ 收藏");
+            bFav.setTextColor(btnTextColors(isFav(it) ? STAR : TXT));
+        });
+        actRow.addView(bFav);
+        root.addView(actRow);
+        if (pos > 5000 && !it.demo && !watched && !Core.isIso(playTarget.fileName)) {
+            Button bRestart = btn("从头播放");
+            bRestart.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bRestart.setOnClickListener(v -> showPlayer(playTarget, 0));
+            root.addView(bRestart);
+        }
+        boolean anyRecord = false;
+        for (Core.Item x : grp) if (hasWatchRecord(x)) { anyRecord = true; break; }
+        if (anyRecord && !it.demo) {
+            Button bDelRec = btn(series ? "删除观看记录（整部剧）" : "删除观看记录");
+            bDelRec.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bDelRec.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("删除观看记录？")
+                    .setMessage(series
+                            ? "删除《" + it.title + "》全部集数的播放进度和已看标记，收藏不受影响。"
+                            : "删除《" + it.title + "》的播放进度和已看标记，收藏不受影响。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("删除", (d, which) -> {
+                        deleteWatchRecords(grp);
+                        toast("观看记录已删除");
+                        showDetail(it);
+                    })
+                    .show());
+            root.addView(bDelRec);
+        }
+        bPlay.setOnClickListener(v -> {
+            if (it.demo) toast("演示模式不能播放，填好 WebDAV 后扫真实库");
+            else if (Core.isIso(playTarget.fileName))
+                openExternal(playTarget, pos > 5000 && !watched ? pos : 0);
+            else showPlayer(playTarget, pos > 5000 && !watched ? pos : 0);
+        });
+        if (Core.isIso(it.fileName)) {
+            LinearLayout isoCard = cardBox();
+            TextView isoTv = tv("ISO/IMG 光盘镜像：本应用原生播放器播不了，点上面「用其他播放器打开」选 MX Player / VLC / Kodi 等支持 ISO 的播放器。地址带鉴权头传给所选播放器，不拼账号密码进链接。", T_SMALL, SUB);
+            isoTv.setLineSpacing(dp(4), 1.15f);
+            isoCard.addView(isoTv);
+            root.addView(isoCard);
+        }
+        // Series episode grid / duplicate lines
+        if (series) {
+            LinearLayout epCard = cardBox();
+            TextView epT = sectionTitle("选集 · 共" + distinctEpisodes(grp).size() + "集");
+            epT.setPadding(dp(2), 0, 0, dp(8)); epCard.addView(epT);
+            List<Core.Item> eps = distinctEpisodes(grp);
+            int perRow = 5;
+            for (int i = 0; i < eps.size(); i += perRow) {
+                LinearLayout er = new LinearLayout(this);
+                er.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = i; j < Math.min(eps.size(), i + perRow); j++) {
+                    Core.Item ep = eps.get(j);
+                    boolean cur = ep.videoUrl.equals(playTarget.videoUrl)
+                            || ep.videoUrl.equals(it.videoUrl);
+                    Button eb = btn(epLabel(ep, multiSeason));
+                    eb.setTextSize(T_SMALL);
+                    if (cur) {
+                        eb.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_BTN));
+                        eb.setTextColor(Color.WHITE);
+                        eb.getPaint().setFakeBoldText(true);
+                    }
+                    LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
+                    elp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                    eb.setLayoutParams(elp);
+                    eb.setOnClickListener(v -> {
+                        long epPos = prefs.getLong("pos_" + md5(ep.videoUrl), 0);
+                        long start = epPos > 5000 && !isWatched(ep) ? epPos : 0;
+                        if (Core.isIso(ep.fileName)) openExternal(ep, start);
+                        else showPlayer(ep, start);
+                    });
+                    er.addView(eb);
+                }
+                for (int j = Math.min(eps.size(), i + perRow); j < i + perRow; j++)
+                    er.addView(new View(this), new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
+                epCard.addView(er);
+            }
+            root.addView(epCard);
+            if (grp.size() > eps.size()) {
+                // Same-episode extra files / unrecognised members: lines.
+                LinearLayout lineCard = cardBox();
+                TextView lineT = sectionTitle("线路 · " + grp.size() + "个文件");
+                lineT.setPadding(dp(2), 0, 0, dp(8)); lineCard.addView(lineT);
+                List<Core.Item> lines = new ArrayList<>(grp);
+                Collections.sort(lines, (a, b) -> {
+                    int[] ea = Core.episodeOfAny(a), eb = Core.episodeOfAny(b);
+                    if (ea != null && eb != null && (ea[0] != eb[0] || ea[1] != eb[1]))
+                        return ea[0] != eb[0] ? ea[0] - eb[0] : ea[1] - eb[1];
+                    if (betterFile(a, b)) return -1;
+                    if (betterFile(b, a)) return 1;
+                    return a.fileName.compareToIgnoreCase(b.fileName);
+                });
+                for (Core.Item x : lines) {
+                    String ext = Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT);
+                    Button lb = btn(epLabel(x, multiSeason) + " · "
+                            + (x.srcName.isEmpty() ? "片源" : x.srcName)
+                            + " · " + ext + (x.size > 0 ? " · " + fmtSize(x.size) : "")
+                            + " · " + x.fileName);
+                    lb.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                    lb.setTextSize(T_SMALL);
+                    lb.setSingleLine(true);
+                    lb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(BTN_H));
+                    llp.setMargins(0, dp(3), 0, dp(3));
+                    lb.setLayoutParams(llp);
+                    lb.setOnClickListener(v -> {
+                        long lp = prefs.getLong("pos_" + md5(x.videoUrl), 0);
+                        long start = lp > 5000 && !isWatched(x) ? lp : 0;
+                        if (Core.isIso(x.fileName)) openExternal(x, start);
+                        else showPlayer(x, start);
+                    });
+                    lineCard.addView(lb);
+                }
+                root.addView(lineCard);
+            }
+        } else if (grp.size() > 1) {
+            LinearLayout lineCard = cardBox();
+            TextView lineT = sectionTitle("线路 · " + grp.size() + "个文件");
+            lineT.setPadding(dp(2), 0, 0, dp(8)); lineCard.addView(lineT);
+            List<Core.Item> lines = new ArrayList<>(grp);
+            Collections.sort(lines, (a, b) -> {
+                if (betterFile(a, b)) return -1;
+                if (betterFile(b, a)) return 1;
+                return a.fileName.compareToIgnoreCase(b.fileName);
+            });
+            for (Core.Item x : lines) {
+                boolean cur = x.videoUrl.equals(it.videoUrl);
+                String ext = Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT);
+                Button lb = btn((cur ? "▶ " : "") + (x.srcName.isEmpty() ? "片源" : x.srcName)
+                        + " · " + ext + (x.size > 0 ? " · " + fmtSize(x.size) : "")
+                        + " · " + x.fileName);
+                lb.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                lb.setTextSize(T_SMALL);
+                lb.setSingleLine(true);
+                lb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                if (cur) {
+                    lb.setBackground(gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_BTN));
+                    lb.setTextColor(Color.WHITE);
+                }
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, dp(BTN_H));
+                llp.setMargins(0, dp(3), 0, dp(3));
+                lb.setLayoutParams(llp);
+                lb.setOnClickListener(v -> { if (!cur) showDetail(x); });
+                lineCard.addView(lb);
+            }
+            root.addView(lineCard);
+        }
+        // File name card
+        LinearLayout fnCard = cardBox();
+        TextView fnT = sectionTitle("文件名字"); fnT.setPadding(dp(2), 0, 0, dp(8)); fnCard.addView(fnT);
+        String fn = it.fileName;
+        if (fn.isEmpty() && !it.videoUrl.isEmpty())
+            fn = Core.decodePath(it.videoUrl.substring(it.videoUrl.lastIndexOf('/') + 1));
+        TextView fnTv = tv(fn, T_BODY, TXT);
+        fnTv.setLineSpacing(dp(3), 1.1f);
+        fnTv.setTextIsSelectable(true);
+        fnCard.addView(fnTv);
+        String folder = "";
+        int slash = it.videoUrl.lastIndexOf('/');
+        if (slash > 0) {
+            folder = it.videoUrl.substring(0, slash);
+            int hostEnd = folder.indexOf('/', folder.indexOf("://") + 3);
+            if (hostEnd >= 0) folder = folder.substring(hostEnd);
+            folder = Core.decodePath(folder);
+        }
+        if (!folder.isEmpty() || !it.srcName.isEmpty()) {
+            TextView folderTv = tv((folder.isEmpty() ? "" : "所在文件夹：" + folder)
+                    + (it.srcName.isEmpty() ? "" : (folder.isEmpty() ? "" : "\n")
+                    + "片源：" + it.srcName), T_CAPTION, SUB);
+            folderTv.setTextIsSelectable(true);
+            folderTv.setPadding(0, dp(6), 0, 0);
+            fnCard.addView(folderTv);
+        }
+        root.addView(fnCard);
+        // Plot card
+        LinearLayout plotCard = cardBox();
+        TextView plotT = sectionTitle("简介"); plotT.setPadding(dp(2), 0, 0, dp(8)); plotCard.addView(plotT);
+        TextView plotTv = tv(it.plot.isEmpty()
+                ? (it.demo ? "暂无简介" : "正在读取简介…") : it.plot, T_BODY, TXT);
+        plotTv.setLineSpacing(dp(5), 1.15f);
+        plotTv.setTag(it.videoUrl);
+        plotCard.addView(plotTv);
+        TextView diagTv = tv("", T_CAPTION, SUB);
+        diagTv.setLineSpacing(dp(3), 1.1f);
+        diagTv.setPadding(0, dp(8), 0, 0);
+        diagTv.setVisibility(View.GONE);
+        plotCard.addView(diagTv);
+        root.addView(plotCard);
+        // 同演员 / 同类推荐 (only when there is something to show)
+        java.util.Set<String> disabled = disabledSrcIds();
+        if (!it.actors.isEmpty()) {
+            List<Core.Item> sameActor = new ArrayList<>();
+            for (Core.Item x : items) {
+                if (gkey(x).equals(gkey(it))) continue;
+                if (!visibleItem(x, disabled)) continue;
+                for (String a : Core.splitList(it.actors))
+                    if (Core.listContains(x.actors, a)) { sameActor.add(x); break; }
+                if (sameActor.size() >= 12) break;
+            }
+            View rowA = hRow("同演员", sameActor, false);
+            if (rowA != null) root.addView(rowA);
+        }
+        List<Core.Item> sameCat = new ArrayList<>();
+        for (Core.Item x : items) {
+            if (gkey(x).equals(gkey(it))) continue;
+            if (!visibleItem(x, disabled)) continue;
+            if (x.category.equals(it.category)) sameCat.add(x);
+            if (sameCat.size() >= 12) break;
+        }
+        View rowC = hRow("同类推荐", sameCat, false);
+        if (rowC != null) root.addView(rowC);
+        // Old library entries may lack plot/actors: backfill from .nfo once.
+        if (!it.demo && (it.plot.isEmpty() || !it.nfoChecked))
+            fetchPlot(it, plotTv, diagTv, t, meta, chipsBox);
+        setContentView(sv);
+    }
+    // Plot missing from the index: PROPFIND the video's folder, GET every
+    // .nfo in it (then recorded/<video>.nfo/movie.nfo fallbacks), cache hit.
+    // On failure show a one-line diagnosis so a screenshot pinpoints why.
+    void fetchPlot(Core.Item it, TextView plotTv, TextView diagTv,
+                   TextView titleTv, TextView metaTv, LinearLayout chipsBox) {
+        pool.execute(() -> {
+            String auth = authFor(it);
+            Core.Item tmp = new Core.Item();
+            String hitUrl = null;
+            StringBuilder diag = new StringBuilder("诊断：");
+            List<String> cands = new ArrayList<>();
+            int slash = it.videoUrl == null ? -1 : it.videoUrl.lastIndexOf('/');
+            if (slash > 0) {
+                String dirUrl = it.videoUrl.substring(0, slash + 1);
+                try {
+                    Core.HttpResult res = Core.propfind(dirUrl, auth);
+                    List<Core.Entry> entries = (res.code == 207 || res.code == 200)
+                            ? Core.parsePropfind(res.body) : new ArrayList<>();
+                    List<String> inDir = Core.nfoUrlsInDir(entries, dirUrl, it.fileName);
+                    diag.append("同目录 PROPFIND ").append(res.code)
+                            .append("，nfo ").append(inDir.size()).append(" 个");
+                    // List what the folder actually holds, so one screenshot
+                    // shows whether an .nfo is there at all and its exact name.
+                    StringBuilder files = new StringBuilder();
+                    for (Core.Entry e : entries) {
+                        if (e.isDir || e.name().isEmpty()) continue;
+                        if (files.length() > 0) files.append("、");
+                        files.append(e.name());
+                        if (files.length() > 140) { files.append("…"); break; }
+                    }
+                    if (files.length() > 0) diag.append("；同目录文件：").append(files);
+                    cands.addAll(inDir);
+                } catch (Exception e) {
+                    diag.append("同目录 PROPFIND 异常（")
+                            .append(e.getClass().getSimpleName()).append("）");
+                }
+                // Some libraries keep the .nfo one level up, named after the
+                // film folder. Only take parent .nfo files whose name matches
+                // this film (folder / video base / movie.nfo), never a
+                // neighbour's, since the parent may hold many films.
+                try {
+                    String noSlash = dirUrl.endsWith("/")
+                            ? dirUrl.substring(0, dirUrl.length() - 1) : dirUrl;
+                    int ps = noSlash.lastIndexOf('/');
+                    if (ps > 0) {
+                        String parentUrl = noSlash.substring(0, ps + 1);
+                        String folder = Core.decodePath(noSlash.substring(ps + 1));
+                        Core.HttpResult pres = Core.propfind(parentUrl, auth);
+                        if (pres.code == 207 || pres.code == 200) {
+                            String[] want = {folder + ".nfo",
+                                    Core.baseName(it.fileName) + ".nfo", "movie.nfo"};
+                            int added = 0;
+                            for (String u : Core.nfoUrlsInDir(
+                                    Core.parsePropfind(pres.body), parentUrl, it.fileName)) {
+                                String nm = Core.decodePath(
+                                        u.substring(u.lastIndexOf('/') + 1));
+                                for (String w : want) {
+                                    if (nm.equalsIgnoreCase(w) && !cands.contains(u)) {
+                                        cands.add(u); added++;
+                                    }
+                                }
+                            }
+                            diag.append("；上一级匹配 nfo ").append(added).append(" 个");
+                        }
+                    }
+                } catch (Exception ignored) {}
+            } else diag.append("视频地址异常");
+            for (String u : Core.nfoCandidates(it)) if (!cands.contains(u)) cands.add(u);
+            for (String url : cands) {
+                String name = Core.decodePath(url.substring(url.lastIndexOf('/') + 1));
+                if (name.length() > 40) name = name.substring(0, 40) + "…";
+                try {
+                    HttpURLConnection c = conn(url, "GET", auth);
+                    int code = c.getResponseCode();
+                    diag.append("；").append(name).append("→").append(code);
+                    if (code != 200) continue;
+                    Core.Item one = new Core.Item();
+                    Core.applyNfo(one, readAll(c.getInputStream(), 500_000));
+                    tmp.nfoChecked = true;
+                    if (tmp.title.isEmpty()) tmp.title = one.title;
+                    if (tmp.year.isEmpty()) tmp.year = one.year;
+                    if (tmp.actors.isEmpty()) tmp.actors = one.actors;
+                    if (tmp.genres.isEmpty()) tmp.genres = one.genres;
+                    if (tmp.rating.isEmpty()) tmp.rating = one.rating;
+                    if (tmp.runtime.isEmpty()) tmp.runtime = one.runtime;
+                    if (!one.plot.isEmpty() && tmp.plot.isEmpty()) {
+                        tmp.plot = one.plot; hitUrl = url;
+                    }
+                    if (!tmp.plot.isEmpty() && !tmp.actors.isEmpty()) break;
+                    if (one.plot.isEmpty()) diag.append(" 没读到简介");
+                } catch (Exception e) {
+                    diag.append("；").append(name).append("→异常（")
+                            .append(e.getClass().getSimpleName()).append("）");
+                }
+            }
+            if (cands.isEmpty()) diag.append("；没有可试的 nfo");
+            if (tmp.plot.isEmpty()) {
+                java.util.regex.Matcher cm = java.util.regex.Pattern
+                        .compile("→(401|403|404|429|503)").matcher(diag.toString());
+                if (cm.find()) diag.append("\n提示：")
+                        .append(Core.errorHint(Integer.parseInt(cm.group(1))));
+                else if (diag.toString().contains("异常"))
+                    diag.append("\n提示：").append(Core.netHint("timeout"));
+            }
+            String hit = hitUrl, diagText = diag.toString();
+            ui.post(() -> {
+                if (it.plot.isEmpty() && !tmp.plot.isEmpty()) it.plot = tmp.plot;
+                if (it.actors.isEmpty()) it.actors = tmp.actors;
+                if (it.genres.isEmpty()) it.genres = tmp.genres;
+                if (it.rating.isEmpty()) it.rating = tmp.rating;
+                if (it.runtime.isEmpty()) it.runtime = tmp.runtime;
+                if (tmp.nfoChecked) it.nfoChecked = true;
+                if (it.title.isEmpty() && !tmp.title.isEmpty()) it.title = tmp.title;
+                if (it.year.isEmpty() && !tmp.year.isEmpty()) it.year = tmp.year;
+                if (hit != null) it.nfoUrl = hit;
+                if (!demoMode) saveIndex();
+                if (it.videoUrl.equals(plotTv.getTag())) {
+                    plotTv.setText(it.plot.isEmpty() ? "暂无简介" : it.plot);
+                    diagTv.setText(diagText);
+                    diagTv.setVisibility(it.plot.isEmpty() ? View.VISIBLE : View.GONE);
+                    titleTv.setText(it.title);
+                    metaTv.setText(metaText(it));
+                    if (chipsBox != null) fillDetailChips(it, chipsBox);
+                }
+            });
+        });
+    }
+    String fmtTime(long ms) {
+        long s = ms / 1000;
+        return String.format("%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
+    }
+    // Pressed-state only background: visually slim, touch area stays >=40dp.
+    android.graphics.drawable.StateListDrawable pressBg(int radiusDp) {
+        android.graphics.drawable.StateListDrawable st =
+                new android.graphics.drawable.StateListDrawable();
+        st.addState(new int[]{android.R.attr.state_pressed}, roundBg(0x40FFFFFF, radiusDp));
+        st.addState(new int[]{}, roundBg(0x00000000, radiusDp));
+        return st;
+    }
+    // Player buttons are plain text/icons: NO capsule background at all
+    // (transparent normally, faint white only while pressed). Default
+    // Button min-width/insets are zeroed so they cannot balloon.
+    Button ctrlBtn(String label) {
+        Button b = new Button(this);
+        b.setText(label); b.setTextSize(T_BTN); b.setTextColor(btnTextColors(Color.WHITE));
+        b.setBackground(pressBg(R_PILL)); b.setAllCaps(false);
+        b.setMinWidth(0); b.setMinimumWidth(0); b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setIncludeFontPadding(false);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setPadding(dp(6), 0, dp(6), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(36));
+        lp.setMargins(0, 0, 0, 0); b.setLayoutParams(lp);
+        return b;
+    }
+    GradientDrawable fadeBg(boolean top) {
+        GradientDrawable g = new GradientDrawable(
+                top ? GradientDrawable.Orientation.TOP_BOTTOM
+                    : GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xA6000000, 0x00000000});
+        return g;
+    }
+    // ---- Loading overlay: spinner + waited seconds + buffer % + timeout retry ----
+    void startLoading() {
+        loadStartedAt = System.currentTimeMillis(); bufferPct = -1; bufferingNow = false;
+        if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+        if (loadSpin != null) loadSpin.setVisibility(View.VISIBLE);
+        if (retryBtn != null) retryBtn.setVisibility(View.GONE);
+        if (externalBtn != null) externalBtn.setVisibility(View.GONE);
+        updateLoadingText();
+        ui.removeCallbacksAndMessages("loading");
+        ui.postDelayed(loadTick, "loading", 500);
+    }
+    void stopLoading() {
+        ui.removeCallbacksAndMessages("loading");
+        if (loadingBox != null) loadingBox.setVisibility(View.GONE);
+        bufferingNow = false;
+    }
+    final Runnable loadTick = new Runnable() {
+        public void run() {
+            ui.removeCallbacksAndMessages("loading"); // singleton, no stacking
+            if (!inPlayer || loadingBox == null || loadingBox.getVisibility() != View.VISIBLE) return;
+            updateLoadingText();
+            ui.postDelayed(this, "loading", 500);
+        }
+    };
+    void updateLoadingText() {
+        if (loadTv == null) return;
+        long waited = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
+        if (!playerReady && waited >= 15) {
+            loadTv.setText("等了 " + waited + " 秒还没开始播\n"
+                    + "可能是格式不支持（mkv/rmvb/HDR 常见），或 CD2 没开、网络慢。\n"
+                    + "可以点重试，或用其他播放器打开。");
+            if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+            if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+        } else if (bufferingNow && playerReady) {
+            loadTv.setText("缓冲中…" + (bufferPct >= 0 ? " " + bufferPct + "%" : ""));
+        } else {
+            loadTv.setText("正在加载…" + (bufferPct > 0 && bufferPct < 100 ? "缓冲 " + bufferPct + "% · " : "")
+                    + "已等待 " + waited + " 秒");
+        }
+    }
+    // Auto-hide is allowed ONLY while genuinely playing: paused,
+    // buffering (isPlaying() stays true through a stall), loading,
+    // seeking, volume-dragging or a side panel open all keep the
+    // layer resident so 返回/横屏/进度 stay reachable.
+    boolean canAutoHideControls() {
+        if (!inPlayer || seeking || volSeeking || bufferingNow) return false;
+        if (panelView != null && panelView.getVisibility() == View.VISIBLE)
+            return false;
+        if (loadingBox != null && loadingBox.getVisibility() == View.VISIBLE)
+            return false;
+        try {
+            return player != null && playerReady && player.isPlaying();
+        } catch (Exception e) { return false; }
+    }
+    void applyControlsVisibility() {
+        controlsVisible = ctrl.visible;
+        if (controls != null)
+            controls.setVisibility(ctrl.visible ? View.VISIBLE : View.GONE);
+        if (!ctrl.visible && panelView != null)
+            panelView.setVisibility(View.GONE);
+    }
+    void setControlsVisible(boolean show) {
+        long now = System.currentTimeMillis();
+        if (show) ctrl.show(now, canAutoHideControls());
+        else ctrl.hide(canAutoHideControls());
+        applyControlsVisibility();
+        refreshControlsTimer();
+    }
+    void scheduleHideControls() { refreshControlsTimer(); }
+    // Single timer driven by the machine's absolute deadline: state
+    // flips (buffering ends, play resumes) re-arm from that moment
+    // instead of hiding on a stale schedule.
+    void refreshControlsTimer() {
+        ui.removeCallbacksAndMessages("controls");
+        if (!inPlayer || controls == null) return;
+        long now = System.currentTimeMillis();
+        if (ctrl.tick(now, canAutoHideControls())) {
+            applyControlsVisibility();
+            return;
+        }
+        long delay = ctrl.hideDelayMs(now);
+        if (delay >= 0)
+            ui.postDelayed(this::refreshControlsTimer, "controls",
+                    Math.max(50, delay));
+    }
+    void updateProgress() {
+        if (seekBar == null || timeTv == null) return;
+        long cur = 0, dur = 0;
+        try {
+            if (player != null && playerReady) { cur = player.getCurrentPosition(); dur = player.getDuration(); }
+        } catch (Exception ignored) {}
+        if (dur < 0) dur = 0;
+        if (!seeking) seekBar.setProgress(dur > 0 ? (int) (cur * 1000 / dur) : 0);
+        timeTv.setText(fmtTime(cur));
+        if (durTimeTv != null) durTimeTv.setText(fmtTime(dur));
+    }
+    void updatePlayUi() {
+        boolean playingNow = false;
+        try { playingNow = player != null && playerReady && player.isPlaying(); } catch (Exception ignored) {}
+        if (playBtn != null) playBtn.setText(playingNow ? "❚❚" : "▶");
+        if (fillBtn != null) fillBtn.setText(fillMode ? "适应" : "铺满");
+        if (speedBtn != null) speedBtn.setText("倍速 " + Core.speedLabel(speedIdx));
+        if (fillTopBtn != null) fillTopBtn.setText("⛶");
+        syncVolume(); syncNext(); syncDisc();
+        updateProgress();
+    }
+    void applySpeed() {
+        if (player == null || !playerReady) return;
+        try {
+            float v = longPressSpeed ? 2f : Core.SPEEDS[speedIdx];
+            player.setPlaybackParams(player.getPlaybackParams().setSpeed(v));
+        } catch (Exception ignored) {}
+    }
+    void togglePlay() {
+        if (player == null || !playerReady) return;
+        try {
+            if (player.isPlaying()) { player.pause(); savePos(); }
+            else player.start();
+        } catch (Exception ignored) {}
+        updatePlayUi();
+        setControlsVisible(true);
+    }
+    // Jump by deltaMs from fromMs (<0 = current position); persists progress.
+    void seekBy(long fromMs, long deltaMs, TextView hint) {
+        if (player == null || !playerReady) { showHint(hint); return; }
+        try {
+            long dur = player.getDuration();
+            long from = fromMs >= 0 ? fromMs : player.getCurrentPosition();
+            long target = Core.clampSeek(from, deltaMs, dur);
+            player.seekTo((int) target);
+            if (playing != null && !playing.demo && target > 0)
+                prefs.edit().putLong("pos_" + md5(playing.videoUrl), target)
+                        .putLong("time_" + md5(playing.videoUrl), System.currentTimeMillis())
+                        .apply();
+            long secs = deltaMs / 1000;
+            hint.setText((secs >= 0 ? "» +" : "« ") + secs + " 秒\n"
+                    + fmtTime(target) + (dur > 0 ? " / " + fmtTime(dur) : ""));
+        } catch (Exception ignored) {}
+        showHint(hint);
+        updateProgress();
+    }
+
+    Button iconBtn(String label) {
+        Button b = ctrlBtn(label);
+        b.setTextSize(17);
+        b.setBackground(pressBg(R_PILL));
+        b.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        lp.setMargins(0, 0, 0, 0); b.setLayoutParams(lp);
+        return b;
+    }
+    // Small round seek thumb so bars look fine, not chunky.
+    GradientDrawable thumbDot(int dpSize) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL); g.setColor(Color.WHITE);
+        g.setSize(dp(dpSize), dp(dpSize));
+        return g;
+    }
+    String fmtSize(long n) {
+        if (n <= 0) return "";
+        if (n >= 1_000_000_000L) return String.format(java.util.Locale.US, "%.2fGB", n / 1e9);
+        if (n >= 1_000_000L) return String.format(java.util.Locale.US, "%.1fMB", n / 1e6);
+        if (n >= 1000L) return String.format(java.util.Locale.US, "%.1fKB", n / 1e3);
+        return n + "B";
+    }
+    String folderOf(Core.Item it) {
+        String u = it.videoUrl == null ? "" : it.videoUrl;
+        int i = u.lastIndexOf('/');
+        return i > 0 ? u.substring(0, i) : u;
+    }
+    // 选集/下一集的同组条目：先同文件夹，只有一条时退到同分类，按文件名排序。
+    java.util.List<Core.Item> siblingsOf(Core.Item it) {
+        // Series: distinct episodes in season/episode order (next = next ep).
+        List<Core.Item> grp = groupOf(it);
+        if (isSeriesGroup(grp)) {
+            List<Core.Item> eps = distinctEpisodes(grp);
+            // Keep the actually-playing file in the list even if it is not
+            // the preferred representative of its episode.
+            boolean present = false;
+            for (Core.Item x : eps) if (x.videoUrl.equals(it.videoUrl)) present = true;
+            if (!present) {
+                int[] e = Core.episodeOfAny(it);
+                for (int i = 0; i < eps.size(); i++) {
+                    int[] x = Core.episodeOfAny(eps.get(i));
+                    if (x != null && e != null && x[0] == e[0] && x[1] == e[1]) eps.set(i, it);
+                }
+            }
+            return eps;
+        }
+        java.util.Set<String> disabled = disabledSrcIds();
+        java.util.List<Core.Item> same = new ArrayList<>(), cat = new ArrayList<>();
+        for (Core.Item x : items) {
+            if (!visibleItem(x, disabled) && x != it) continue;
+            if (folderOf(x).equals(folderOf(it))) same.add(x);
+            if (x.category.equals(it.category)) cat.add(x);
+        }
+        java.util.List<Core.Item> out = same.size() > 1 ? same : cat;
+        if (!out.contains(it)) out.add(it);
+        Collections.sort(out, (a, b) -> a.fileName.compareToIgnoreCase(b.fileName));
+        return out;
+    }
+    Core.Item nextItem(Core.Item it) {
+        java.util.List<Core.Item> sib = siblingsOf(it);
+        int i = sib.indexOf(it);
+        return i >= 0 && i + 1 < sib.size() ? sib.get(i + 1) : null;
+    }
+    void syncNext() {
+        if (nextBtn == null || playing == null) return;
+        boolean has = nextItem(playing) != null;
+        nextBtn.setEnabled(has);
+        nextBtn.setAlpha(has ? 1f : 0.35f);
+    }
+    // 线路候选：其他片源里的同名文件（或同标题）条目。
+    java.util.List<Core.Item> lineCandidates(Core.Item it) {
+        // Lines = other files of the same movie, or same episode of a series
+        // (never other episodes), from the resolved display group so that
+        // unrecognised duplicates count too. Same-file-name fallback kept.
+        java.util.List<Core.Item> out = new ArrayList<>();
+        int[] ep = Core.episodeOfAny(it);
+        boolean series = isSeriesGroup(groupOf(it));
+        for (Core.Item x : groupOf(it)) {
+            if (x.videoUrl.equals(it.videoUrl)) continue;
+            if (series && ep != null) {
+                int[] xe = Core.episodeOfAny(x);
+                if (xe == null || xe[0] != ep[0] || xe[1] != ep[1]) continue;
+            }
+            out.add(x);
+        }
+        for (Core.Item x : items) {
+            if (x.videoUrl.equals(it.videoUrl) || out.contains(x)) continue;
+            if (!it.fileName.isEmpty() && x.fileName.equalsIgnoreCase(it.fileName)
+                    && (!x.srcId.equals(it.srcId) || !x.srcName.equals(it.srcName)))
+                out.add(x);
+        }
+        return out;
+    }
+    void switchTo(Core.Item target, long resumeMs) {
+        if (Core.isIso(target.fileName)) { showIsoDialog(target, resumeMs); return; }
+        savePos();
+        releasePlayer();
+        wasPlaying = false;
+        showPlayer(target, resumeMs);
+    }
+    void showPanel(String title, java.util.List<String> labels,
+                   java.util.List<Runnable> actions) {
+        if (panelView == null || panelBox == null) return;
+        panelBox.removeAllViews();
+        TextView t = tv(title, T_SECTION, Color.WHITE);
+        t.getPaint().setFakeBoldText(true);
+        t.setMaxLines(1);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setPadding(dp(6), dp(4), dp(6), dp(10));
+        panelBox.addView(t);
+        for (int i = 0; i < labels.size(); i++) {
+            Button b = btn(labels.get(i));
+            b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            final int idx = i;
+            b.setOnClickListener(v -> {
+                panelView.setVisibility(View.GONE);
+                actions.get(idx).run();
+            });
+            b.setPadding(dp(12), dp(4), dp(12), dp(4));
+            panelBox.addView(b, new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        }
+        panelView.setVisibility(View.VISIBLE);
+        setControlsVisible(true);
+    }
+    void updateStatusBar() {
+        lastStatusAt = System.currentTimeMillis();
+        if (clockTv != null)
+            clockTv.setText(new java.text.SimpleDateFormat("HH:mm",
+                    java.util.Locale.CHINA).format(new java.util.Date()));
+        if (netTv != null) {
+            long rx = TrafficStats.getTotalRxBytes();
+            long now = System.currentTimeMillis();
+            String txt = "↓ 0 KB/s";
+            if (rx >= 0 && lastRxBytes >= 0 && now > lastRxAt) {
+                double kbps = (rx - lastRxBytes) * 1000.0 / (now - lastRxAt) / 1024.0;
+                txt = kbps >= 1024
+                        ? String.format(java.util.Locale.US, "↓ %.1f MB/s", kbps / 1024)
+                        : String.format(java.util.Locale.US, "↓ %.0f KB/s", kbps);
+            }
+            lastRxBytes = rx; lastRxAt = now;
+            netTv.setText(txt);
+        }
+        if (battTv != null) {
+            try {
+                Intent bi = registerReceiver(null,
+                        new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                int level = bi == null ? -1 : bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bi == null ? -1 : bi.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                battTv.setText(level >= 0 && scale > 0
+                        ? "电量 " + (level * 100 / scale) + "%" : "电量 --%");
+            } catch (Exception ignored) { battTv.setText("电量 --%"); }
+        }
+    }
+    void syncVolume() {
+        if (audioMgr == null) return;
+        try {
+            int max = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int cur = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int pct = max > 0 ? cur * 100 / max : 0;
+            if (volBar != null && !volSeeking) volBar.setProgress(pct);
+            if (volPctTv != null) volPctTv.setText(pct + "%");
+            if (volBtn != null) volBtn.setText(cur == 0 ? "静音" : "音量"); volBtn.setTextSize(T_SMALL);
+        } catch (Exception ignored) {}
+    }
+    // Centre line (px from top) for the waiting disc / loading card:
+    // middle of the area between the title block and the bottom
+    // controls, nudged a little below centre so it doesn't hug the
+    // subtitle. Portrait reserves room for the card below the disc.
+    int discCenterY() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        int top = dp(portrait ? 104 : 92);          // below title block
+        int bottom = dm.heightPixels - dp(portrait ? 306 : 104);
+        if (bottom < top + discSizePx()) bottom = top + discSizePx();
+        return (top + bottom) / 2 + dp(portrait ? 14 : 10);
+    }
+    // Loading card: wide enough for the full status line, placed clear
+    // of the disc (right of it in landscape, below it in portrait).
+    FrameLayout.LayoutParams loadingLayoutParams() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        int w = Math.min(dp(340), dm.widthPixels - dp(48));
+        if (portrait) {
+            // Directly below the disc as one group, clamped clear of
+            // the bottom controls (~120dp card + 150dp reserve).
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2,
+                    Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+            int topMargin = discCenterY() + discSizePx() / 2 + dp(24);
+            topMargin = Math.min(topMargin, dm.heightPixels - dp(270));
+            lp.setMargins(dp(24), Math.max(dp(120), topMargin), dp(24), 0);
+            return lp;
+        }
+        // Right of the disc, vertically centred on the disc's centre
+        // line (card is ~120dp tall without the retry button).
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2,
+                Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        int topMargin = Math.max(dp(92), discCenterY() - dp(60));
+        lp.setMargins(dp(120), topMargin, dp(24), 0);
+        return lp;
+    }
+    // Disc diameter: ~42% of the short screen side, capped, never huge.
+    int discSizePx() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
+        return Math.max(dp(110), Math.min(dp(160), (int) (shortSide * 0.42f)));
+    }
+    // Disc sits left-of-centre in landscape, centred in portrait,
+    // vertically centred (slightly low) between title and controls.
+    FrameLayout.LayoutParams discLayoutParams() {
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
+                portrait ? Gravity.CENTER_HORIZONTAL | Gravity.TOP
+                        : Gravity.LEFT | Gravity.TOP);
+        int topMargin = Math.max(dp(portrait ? 104 : 92),
+                discCenterY() - discSizePx() / 2);
+        if (portrait) lp.setMargins(0, topMargin, 0, 0);
+        else lp.setMargins(dp(36), topMargin, 0, 0);
+        return lp;
+    }
+    Bitmap plainDisc() {
+        Bitmap b = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(CARD2); cv.drawCircle(180, 180, 180, p);
+        p.setStyle(Paint.Style.STROKE); p.setColor(0xFF2C3A4C);
+        for (int r = 150; r >= 60; r -= 30) { p.setStrokeWidth(3); cv.drawCircle(180, 180, r, p); }
+        return b;
+    }
+    // 碟片：只在开始播放前的等待/加载阶段出现旋转，开始播放即消失且不再回来。
+    void syncDisc() {
+        if (discCol == null || discWrap == null) return;
+        // Disc only while waiting for first playback; once started it
+        // never comes back (pause/buffering show controls/small spinner).
+        boolean playingNow = playbackStarted;
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        if (portrait != discPortrait) {
+            discPortrait = portrait;
+            discCol.setLayoutParams(discLayoutParams());
+            if (loadingBox != null) loadingBox.setLayoutParams(loadingLayoutParams());
+        }
+        if (playingNow) {
+            if (discAnim != null) discAnim.cancel();
+            if (discCol.getVisibility() == View.VISIBLE) {
+                discCol.animate().alpha(0f).setDuration(350)
+                        .withEndAction(() -> discCol.setVisibility(View.GONE)).start();
+            }
+        } else {
+            discCol.animate().cancel();
+            discCol.setAlpha(1f);
+            discCol.setVisibility(View.VISIBLE);
+            if (discAnim == null) {
+                discAnim = ObjectAnimator.ofFloat(discWrap, "rotation", 0f, 360f);
+                discAnim.setDuration(10_000);
+                discAnim.setRepeatCount(ValueAnimator.INFINITE);
+                discAnim.setInterpolator(new LinearInterpolator());
+            }
+            if (!discAnim.isRunning()) {
+                // resume from current angle instead of snapping back
+                float cur = discWrap.getRotation() % 360f;
+                discAnim.setFloatValues(cur, cur + 360f);
+                discAnim.start();
+            }
+        }
+    }
+    // Portrait bottom row: tighter buttons, right margin, no tip line,
+    // so 倍速 doesn't hug the right edge / get clipped.
+    void applyPlayerRow(boolean portrait) {
+        if (volBar != null) volBar.setLayoutParams(
+                new LinearLayout.LayoutParams(dp(portrait ? 36 : 72), dp(28)));
+        if (fillBtn != null) fillBtn.setVisibility(portrait ? View.GONE : View.VISIBLE);
+        if (volBtn != null) volBtn.setVisibility(portrait ? View.GONE : View.VISIBLE);
+        if (tipTv != null) tipTv.setVisibility(portrait ? View.GONE : View.VISIBLE);
+        if (bottomBox != null) bottomBox.setPadding(
+                dp(12), dp(16), dp(portrait ? 18 : 12), dp(8));
+        for (Button b : new Button[]{epBtn, lineBtn, speedBtn}) {
+            if (b == null) continue;
+            b.setTextSize(portrait ? T_SMALL : T_BTN);
+            b.setPadding(dp(portrait ? 4 : 6), 0, dp(portrait ? 4 : 6), 0);
+        }
+        if (subtitleTv != null) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            lp.setMargins(dp(24), 0, dp(24), dp(portrait ? 96 : 108));
+            subtitleTv.setLayoutParams(lp);
+        }
+    }
+    void updateSubtitle() {
+        if (subtitleTv == null) return;
+        if (!subtitleOn || cues.isEmpty() || !playerReady) {
+            if (subtitleTv.getVisibility() == View.VISIBLE)
+                subtitleTv.setVisibility(View.GONE);
+            return;
+        }
+        String text = Core.cueTextAt(cues, safePos());
+        if (text.isEmpty()) subtitleTv.setVisibility(View.GONE);
+        else {
+            if (!text.equals(subtitleTv.getText().toString())) subtitleTv.setText(text);
+            subtitleTv.setVisibility(View.VISIBLE);
+        }
+    }
+    void checkSleep() {
+        if (sleepAtMs <= 0 || System.currentTimeMillis() < sleepAtMs) return;
+        sleepAtMs = 0;
+        try {
+            if (player != null && playerReady && player.isPlaying()) {
+                player.pause(); savePos();
+            }
+        } catch (Exception ignored) {}
+        toast("睡眠定时到了，已暂停");
+        updatePlayUi();
+        setControlsVisible(true);
+    }
+    // External subtitle: recorded at scan time, else probe same-name files
+    // (old library). Downloaded with the source auth header and parsed
+    // here (srt + ass) — MediaPlayer's addTimedTextSource can't carry
+    // the WebDAV Authorization header.
+    void loadSubtitles(Core.Item it) {
+        cues = new ArrayList<>();
+        subtitleState = "";
+        if (it.demo) return;
+        pool.execute(() -> {
+            List<String[]> cand = new ArrayList<>(); // url, name
+            if (!it.subtitleUrl.isEmpty())
+                cand.add(new String[]{it.subtitleUrl, it.subtitleName});
+            int slash = it.videoUrl.lastIndexOf('/');
+            if (slash > 0 && cand.isEmpty()) {
+                String dir = it.videoUrl.substring(0, slash + 1);
+                String base = Core.baseName(it.fileName);
+                for (String suf : new String[]{".srt", ".zh.srt", ".chs.srt",
+                        ".chi.srt", ".cn.srt", ".ass", ".zh.ass"})
+                    cand.add(new String[]{dir + Core.encodeSegment(base + suf), base + suf});
+            }
+            for (String[] c : cand) {
+                try {
+                    HttpURLConnection conn = conn(c[0], "GET", authFor(it));
+                    if (conn.getResponseCode() != 200) continue;
+                    byte[] data = readBytes(conn.getInputStream(), 3_000_000);
+                    String text = new String(data, StandardCharsets.UTF_8);
+                    if (text.indexOf('\uFFFD') >= 0) {
+                        try { text = new String(data, "GB18030"); }
+                        catch (Exception ignored) {}
+                    }
+                    List<Core.Cue> parsed = Core.parseSubtitles(text, c[1]);
+                    if (parsed.isEmpty()) continue;
+                    ui.post(() -> {
+                        if (playing != it) return;
+                        cues = parsed;
+                        subtitleState = c[1];
+                        if (it.subtitleUrl.isEmpty()) {
+                            it.subtitleUrl = c[0]; it.subtitleName = c[1];
+                            if (!demoMode) saveIndex();
+                        }
+                        updateSubtitle();
+                    });
+                    return;
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+    String mimeFor(Core.Item it) {
+        switch (Core.ext(it.fileName)) {
+            case "iso": return "application/x-iso9660-image";
+            case "img": return "application/octet-stream";
+            case "mp4": case "m4v": return "video/mp4";
+            case "mkv": return "video/x-matroska";
+            case "avi": case "divx": return "video/x-msvideo";
+            case "mov": return "video/quicktime";
+            case "webm": return "video/webm";
+            case "ts": case "m2ts": case "mts": return "video/mp2t";
+            case "wmv": case "asf": return "video/x-ms-wmv";
+            case "flv": case "f4v": return "video/x-flv";
+            case "rm": case "rmvb": return "video/vnd.rn-realvideo";
+            case "3gp": return "video/3gpp";
+            case "mpg": case "mpeg": case "vob": return "video/mpeg";
+            case "ogv": return "video/ogg";
+            default: return "video/*";
+        }
+    }
+    // Hand the stream to another player (MX / VLC / Kodi …). The URL itself
+    // carries NO credentials; the WebDAV Authorization goes in the
+    // "headers" extra (MX Player convention: String[] of "Name: value"),
+    // which only the player the user picks receives. 127.0.0.1 CD2 URLs
+    // are reachable from other apps on the same phone.
+    void openExternal(Core.Item it, long resumeMs) {
+        if (it == null || it.demo || it.videoUrl == null || it.videoUrl.isEmpty()) {
+            toast("没有可打开的地址"); return;
+        }
+        savePos();
+        try {
+            if (player != null && playerReady && player.isPlaying()) player.pause();
+        } catch (Exception ignored) {}
+        clearNew(it);
+        String auth = authFor(it);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(Uri.parse(it.videoUrl), mimeFor(it));
+        intent.putExtra("headers", new String[]{"Authorization: " + auth});
+        intent.putExtra("title", it.title);
+        if (resumeMs > 0) {
+            intent.putExtra("position", (int) Math.min(resumeMs, Integer.MAX_VALUE));
+            intent.putExtra("start_position", resumeMs);
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // Some players only register video/* (not the ISO mime): fall back
+        // so the chooser still lists MX/VLC/Kodi instead of coming up empty.
+        try {
+            if (getPackageManager().queryIntentActivities(intent, 0).isEmpty())
+                intent.setDataAndType(Uri.parse(it.videoUrl), "video/*");
+            if (getPackageManager().queryIntentActivities(intent, 0).isEmpty())
+                intent.setDataAndType(Uri.parse(it.videoUrl), "*/*");
+        } catch (Exception ignored) {}
+        try {
+            startActivity(Intent.createChooser(intent, "用其他播放器打开"));
+        } catch (android.content.ActivityNotFoundException e) {
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle("没找到能播的播放器")
+                    .setMessage("手机里还没有能打开这个格式的播放器。\\n装一个支持 ISO/多格式的播放器（如 MX Player、VLC、Kodi）再点「用其他播放器打开」。")
+                    .setPositiveButton("知道了", null)
+                    .create();
+            dlg.show();
+            if (dlg.getWindow() != null)
+                dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
+            Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (ok != null) ok.setTextColor(ACC);
+        }
+    }
+    void showIsoDialog(Core.Item it, long resumeMs) {
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("ISO 镜像用其他播放器播")
+                .setMessage("这是 ISO/IMG 光盘镜像，本应用原生播放器播不了。\\n点「用其他播放器打开」选 MX Player / VLC / Kodi 等支持 ISO 的播放器；鉴权走请求头，不拼账号密码进链接。")
+                .setPositiveButton("用其他播放器打开", (d, w) -> openExternal(it, resumeMs))
+                .setNegativeButton("知道了", null)
+                .create();
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
+        Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (ok != null) ok.setTextColor(ACC);
+    }
+    void showPlayer(Core.Item it, long resumeMs) {
+        if (Core.isIso(it.fileName)) { showIsoDialog(it, resumeMs); return; }
+        clearNew(it);
+        playing = it; inPlayer = true; fillMode = false;
+        skipTempOff = false; outroTriggered = false; videoW = 0; videoH = 0; playResumeMs = resumeMs;
+        orient.reset(System.currentTimeMillis()); rotateDeg = 0; rotateBtn = null; orientBtn = null;
+        if (discAnim != null) { discAnim.cancel(); discAnim = null; }
+        playbackStarted = false;
+        subtitleOn = prefs.getBoolean("subtitleOn", true);
+        cues = new ArrayList<>(); subtitleState = "";
+        panelView = null; panelBox = null;
+        lastOrientTapAt = 0; lastRotateTapAt = 0;
+        applyOrient(true);
+        startOrientListener();
+        enterFullscreen();
+        FrameLayout root = new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
+        // The gesture listener lives on the FULL-SCREEN root (set
+        // below), not the TextureView: fitSurface shrinks the video
+        // to its aspect box, so in portrait the black bars above/
+        // below are root, not surface -- taps there used to fall
+        // into a listener-less void and the controls never came
+        // back. Buttons/seekbars/panel consume their own touches
+        // first (children dispatch before root's listener), so
+        // only empty areas reach the gesture handler.
+        root.setClickable(true);
+        root.setFocusable(false);
+        ctrl.reset();
+        surfaceView = new TextureView(this);
+        root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        TextView hint = tv("", 15, Color.WHITE);
+        hint.setGravity(Gravity.CENTER);
+        hint.setLineSpacing(dp(3), 1.1f);
+        hint.setBackground(roundBg(OVERLAY, R_CARD)); hint.setPadding(dp(18), dp(12), dp(18), dp(12));
+        hint.setVisibility(View.GONE);
+        root.addView(hint, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        TextView errTv = tv("", T_BODY, ERR_TXT);
+        errTv.setGravity(Gravity.CENTER);
+        errTv.setLineSpacing(dp(4), 1.15f);
+        errTv.setBackground(roundBg(ERR_BG, R_CARD));
+        errTv.setPadding(dp(CARD_PAD), dp(12), dp(CARD_PAD), dp(12));
+        errTv.setVisibility(View.GONE);
+        FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        elp.setMargins(dp(12), 0, dp(12), dp(120));
+        root.addView(errTv, elp);
+        LinearLayout loadBox = new LinearLayout(this);
+        loadBox.setOrientation(LinearLayout.VERTICAL);
+        loadBox.setGravity(Gravity.CENTER);
+        loadBox.setBackground(roundBg(OVERLAY, R_CARD));
+        loadBox.setPadding(dp(24), dp(20), dp(24), dp(20));
+        loadSpin = new ProgressBar(this);
+        loadSpin.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACC));
+        loadBox.addView(loadSpin, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        loadTv = tv("正在加载…", T_BODY, Color.WHITE);
+        loadTv.setGravity(Gravity.CENTER);
+        loadTv.setLineSpacing(dp(4), 1.15f);
+        loadTv.setPadding(0, dp(12), 0, 0);
+        loadBox.addView(loadTv);
+        LinearLayout loadBtnRow = new LinearLayout(this);
+        loadBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        loadBtnRow.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams lbrLp = new LinearLayout.LayoutParams(-2, -2);
+        lbrLp.setMargins(0, dp(14), 0, 0); lbrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        loadBtnRow.setLayoutParams(lbrLp);
+        retryBtn = ctrlBtn("⟳ 重试");
+        retryBtn.setPadding(dp(20), dp(6), dp(20), dp(6));
+        retryBtn.setBackground(stateBg(ACC_DARK, ACC, R_PILL));
+        retryBtn.setVisibility(View.GONE);
+        retryBtn.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(38)));
+        loadBtnRow.addView(retryBtn);
+        externalBtn = ctrlBtn("用其他播放器打开");
+        externalBtn.setPadding(dp(16), dp(6), dp(16), dp(6));
+        externalBtn.setBackground(stateBg(CARD2, PRESS, R_PILL));
+        externalBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(-2, dp(38));
+        ebLp.setMargins(dp(8), 0, 0, 0);
+        externalBtn.setLayoutParams(ebLp);
+        externalBtn.setOnClickListener(v -> openExternal(it, safePos()));
+        loadBtnRow.addView(externalBtn);
+        loadBox.addView(loadBtnRow);
+        loadingBox = loadBox;
+        loadingBox.setVisibility(View.GONE);
+        root.addView(loadBox, loadingLayoutParams());
+        retryBtn.setOnClickListener(v -> {
+            errTv.setVisibility(View.GONE);
+            if (surfaceView != null && surfaceView.isAvailable())
+                startPlayer(it, playerReady ? safePos() : playResumeMs,
+                        surfaceFor(surfaceView.getSurfaceTexture()), hint, errTv);
+        });
+
+        // ---- Disc poster: left circular record, spins while not playing ----
+        discCol = new LinearLayout(this);
+        ((LinearLayout) discCol).setOrientation(LinearLayout.VERTICAL);
+        ((LinearLayout) discCol).setGravity(Gravity.CENTER_HORIZONTAL);
+        discWrap = new FrameLayout(this);
+        ImageView discIv = new ImageView(this);
+        discIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        discIv.setClipToOutline(true);
+        discIv.setOutlineProvider(new ViewOutlineProvider() {
+            public void getOutline(View view, Outline o) {
+                o.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        int discPx = discSizePx();
+        ((FrameLayout) discWrap).addView(discIv, new FrameLayout.LayoutParams(discPx, discPx));
+        View hole = new View(this);
+        GradientDrawable holeBg = roundBg(Color.BLACK, R_PILL);
+        holeBg.setStroke(dp(2), 0x66FFFFFF);
+        hole.setBackground(holeBg);
+        int holePx = Math.max(dp(28), discPx / 4);
+        ((FrameLayout) discWrap).addView(hole, new FrameLayout.LayoutParams(holePx, holePx, Gravity.CENTER));
+        ((LinearLayout) discCol).addView(discWrap,
+                new LinearLayout.LayoutParams(discPx, discPx));
+        discPortrait = false;
+        root.addView(discCol, discLayoutParams());
+        // No poster -> plain grooved disc face (no text spinning sideways).
+        if (!it.demo && it.posterUrl.isEmpty()) discIv.setImageBitmap(plainDisc());
+        else loadPoster(it, discIv, 360, true);
+
+        // ---- Visible control layer (reference layout) ----
+        FrameLayout ctl = new FrameLayout(this);
+        // Full-screen but never consumes touches itself: empty areas
+        // fall through to the root gesture layer; only the actual
+        // buttons/seekbars inside consume. Top box pins to the top
+        // edge, bottom box to the bottom edge, so in portrait both
+        // (incl. 横屏 in the title row) stay in the visible area,
+        // clear of the letterboxed video in the middle.
+        ctl.setClickable(false);
+        controls = ctl;
+        LinearLayout topBox = new LinearLayout(this);
+        topBox.setOrientation(LinearLayout.VERTICAL);
+        topBox.setBackground(fadeBg(true));
+        topBox.setPadding(dp(12), dp(8), dp(12), dp(16));
+        // status strip: clock | net speed + battery
+        LinearLayout status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.HORIZONTAL);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        clockTv = tv("--:--", T_SMALL, Color.WHITE);
+        status.addView(clockTv);
+        View spacer1 = new View(this);
+        status.addView(spacer1, new LinearLayout.LayoutParams(0, 1, 1));
+        netTv = tv("↓ 0 KB/s", T_CAPTION, PLAYER_SUB);
+        netTv.setPadding(0, 0, dp(12), 0);
+        status.addView(netTv);
+        battTv = tv("电量 --%", T_CAPTION, PLAYER_SUB);
+        status.addView(battTv);
+        topBox.addView(status);
+        lastRxBytes = -1; lastStatusAt = 0;
+        // title row: ✕ + title/subtitle | ratio / rotate / more
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        Button bBack = iconBtn("✕");
+        top.addView(bBack);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = tv(it.title, T_TITLE2, Color.WHITE);
+        titleTv.getPaint().setFakeBoldText(true);
+        titleTv.setMaxLines(1);
+        titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleCol.addView(titleTv);
+        String ext = Core.ext(it.fileName).toUpperCase(java.util.Locale.ROOT);
+        String sub = (it.srcName.isEmpty() ? "" : it.srcName + " · ") + it.fileName
+                + (ext.isEmpty() ? "" : " · " + ext)
+                + (it.size > 0 ? "  [" + fmtSize(it.size) + "]" : "");
+        TextView subTv = tv(sub, T_CAPTION, PLAYER_SUB);
+        subTv.setMaxLines(1);
+        subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleCol.addView(subTv);
+        titleCol.setPadding(dp(6), 0, dp(6), 0);
+        top.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
+        orientBtn = ctrlBtn(orient.label());
+        orientBtn.setTextSize(T_SMALL);
+        orientBtn.setContentDescription("横竖屏切换");
+        top.addView(orientBtn);
+        fillTopBtn = iconBtn("⛶");
+        top.addView(fillTopBtn);
+        rotateBtn = ctrlBtn("⟳旋转");
+        rotateBtn.setTextSize(T_SMALL);
+        rotateBtn.setContentDescription("画面旋转");
+        rotateBtn.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(36)));
+        rotateBtn.setPadding(dp(6), 0, dp(6), 0);
+        top.addView(rotateBtn);
+        Button moreBtn = iconBtn("…");
+        top.addView(moreBtn);
+        topBox.addView(top);
+        ctl.addView(topBox, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottomBox = bottom;
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setBackground(fadeBg(false));
+        bottom.setPadding(dp(12), dp(16), dp(12), dp(8));
+        // progress row: current | seek | duration
+        LinearLayout prow = new LinearLayout(this);
+        prow.setOrientation(LinearLayout.HORIZONTAL);
+        prow.setGravity(Gravity.CENTER_VERTICAL);
+        timeTv = tv("0:00:00", T_SMALL, Color.WHITE);
+        prow.addView(timeTv);
+        seekBar = new SeekBar(this);
+        seekBar.setMax(1000);
+        seekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACC));
+        seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        seekBar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(0x55FFFFFF));
+        seekBar.setThumb(thumbDot(12));
+        seekBar.setPadding(dp(8), 0, dp(8), 0);
+        seekBar.setMinimumHeight(0);
+        prow.addView(seekBar, new LinearLayout.LayoutParams(0, dp(28), 1));
+        durTimeTv = tv("0:00:00", T_SMALL, Color.WHITE);
+        prow.addView(durTimeTv);
+        bottom.addView(prow);
+        // controls row (horizontally scrollable so portrait doesn't overflow)
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        playBtn = iconBtn("▶");
+        row.addView(playBtn);
+        nextBtn = iconBtn("▶|"); nextBtn.setTextSize(15);
+        row.addView(nextBtn);
+        volBtn = ctrlBtn("音量"); volBtn.setTextSize(T_SMALL);
+        row.addView(volBtn);
+        volBar = new SeekBar(this);
+        volBar.setMax(100);
+        volBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACC));
+        volBar.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        volBar.setProgressBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(0x55FFFFFF));
+        volBar.setThumb(thumbDot(10));
+        volBar.setPadding(dp(6), 0, dp(6), 0);
+        volBar.setMinimumHeight(0);
+        boolean portraitNow = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        row.addView(volBar, new LinearLayout.LayoutParams(dp(portraitNow ? 36 : 72), dp(28)));
+        volPctTv = tv("0%", T_CAPTION, Color.WHITE);
+        volPctTv.setMinWidth(dp(32));
+        volPctTv.setPadding(dp(2), 0, dp(4), 0);
+        row.addView(volPctTv);
+        View spacer2 = new View(this);
+        row.addView(spacer2, new LinearLayout.LayoutParams(0, 1, 1));
+        epBtn = ctrlBtn("选集");
+        row.addView(epBtn);
+        lineBtn = ctrlBtn("线路");
+        row.addView(lineBtn);
+        speedBtn = ctrlBtn("倍速 " + Core.speedLabel(speedIdx));
+        row.addView(speedBtn);
+        fillBtn = ctrlBtn("铺满");
+        if (portraitNow) fillBtn.setVisibility(View.GONE);
+        row.addView(fillBtn);
+        bottom.addView(row);
+        tipTv = tv("左右滑动快退/快进 · 双击左/右 -10/+10秒 · 长按 2× · 左滑亮度 · 右滑音量", T_TIP, TIP_TXT);
+        tipTv.setGravity(Gravity.CENTER);
+        tipTv.setSingleLine(true);
+        tipTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tipTv.setPadding(0, dp(2), 0, 0);
+        bottom.addView(tipTv);
+        ctl.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        root.addView(ctl, new FrameLayout.LayoutParams(-1, -1));
+        subtitleTv = tv("", 16, Color.WHITE);
+        subtitleTv.setGravity(Gravity.CENTER);
+        subtitleTv.setMaxLines(2);
+        subtitleTv.setBackground(roundBg(0x99000000, 8));
+        subtitleTv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        subtitleTv.setVisibility(View.GONE);
+        root.addView(subtitleTv);
+
+        // side panel for 选集 / 线路 / 更多
+        panelView = new ScrollView(this);
+        panelView.setBackground(roundBg(PANEL_BG, R_CARD));
+        panelBox = new LinearLayout(this);
+        panelBox.setOrientation(LinearLayout.VERTICAL);
+        panelBox.setPadding(dp(CARD_PAD), dp(12), dp(CARD_PAD), dp(12));
+        ((ScrollView) panelView).addView(panelBox);
+        panelView.setVisibility(View.GONE);
+        int panelW = Math.min(dp(320),
+                getResources().getDisplayMetrics().widthPixels - dp(24));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(panelW, -2,
+                Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        panelLp.setMargins(dp(12), dp(70), dp(12), dp(110));
+        root.addView(panelView, panelLp);
+
+        audioMgr = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        nextBtn.setOnClickListener(v -> {
+            Core.Item nx = nextItem(it);
+            if (nx == null) { hint.setText("没有下一集了"); showHint(hint); return; }
+            long pos = prefs.getLong("pos_" + md5(nx.videoUrl), 0);
+            switchTo(nx, pos > 5000 ? pos : 0);
+        });
+        volBtn.setOnClickListener(v -> {
+            if (audioMgr == null) return;
+            int cur = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (cur > 0) {
+                prevVol = cur;
+                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
+            } else if (prevVol > 0) {
+                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0);
+            }
+            syncVolume();
+            setControlsVisible(true);
+        });
+        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && audioMgr != null) {
+                    int max = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC,
+                            Math.round(progress * max / 100f), 0);
+                    if (volPctTv != null) volPctTv.setText(progress + "%");
+                    if (volBtn != null) volBtn.setText(progress == 0 ? "静音" : "音量");
+                }
+            }
+            public void onStartTrackingTouch(SeekBar sb) {
+                volSeeking = true;
+                ui.removeCallbacksAndMessages("controls");
+            }
+            public void onStopTrackingTouch(SeekBar sb) {
+                volSeeking = false;
+                syncVolume();
+                scheduleHideControls();
+            }
+        });
+        epBtn.setOnClickListener(v -> {
+            java.util.List<Core.Item> sib = siblingsOf(it);
+            java.util.List<String> labels = new ArrayList<>();
+            java.util.List<Runnable> actions = new ArrayList<>();
+            boolean multiSeason = false;
+            {
+                java.util.Set<Integer> seasons = new java.util.HashSet<>();
+                for (Core.Item x : sib) {
+                    int[] e = Core.episodeOfAny(x);
+                    if (e != null) seasons.add(e[0]);
+                }
+                multiSeason = seasons.size() > 1;
+            }
+            for (Core.Item x : sib) {
+                labels.add((x.videoUrl.equals(it.videoUrl) ? "▶ " : "")
+                        + (Core.episodeOfAny(x) != null
+                                ? epLabel(x, multiSeason) + " · " + x.fileName
+                                : x.fileName));
+                actions.add(() -> {
+                    if (x == it) return;
+                    long pos = prefs.getLong("pos_" + md5(x.videoUrl), 0);
+                    switchTo(x, pos > 5000 ? pos : 0);
+                });
+            }
+            showPanel("选集（同文件夹/同分类 " + sib.size() + " 条）", labels, actions);
+        });
+        lineBtn.setOnClickListener(v -> {
+            java.util.List<Core.Item> cand = lineCandidates(it);
+            if (cand.isEmpty()) {
+                hint.setText("没有其他线路（同片/同集的其他文件）");
+                showHint(hint);
+                setControlsVisible(true);
+                return;
+            }
+            java.util.List<String> labels = new ArrayList<>();
+            java.util.List<Runnable> actions = new ArrayList<>();
+            long curPos = safePos();
+            for (Core.Item x : cand) {
+                labels.add(x.srcName + " · "
+                        + Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT)
+                        + (x.size > 0 ? " · " + fmtSize(x.size) : "")
+                        + " · " + x.fileName);
+                actions.add(() -> switchTo(x, curPos));
+            }
+            showPanel("线路（同片/同集的其他文件）", labels, actions);
+        });
+        moreBtn.setOnClickListener(v -> {
+            java.util.List<String> labels = new ArrayList<>();
+            java.util.List<Runnable> actions = new ArrayList<>();
+            labels.add(isFav(it) ? "★ 取消收藏" : "☆ 收藏");
+            actions.add(() -> { toggleFav(it); setControlsVisible(true); });
+            labels.add("⟲ 从头播放");
+            actions.add(() -> switchTo(it, 0));
+            labels.add("文件名字：" + it.fileName);
+            actions.add(() -> { hint.setText(it.fileName); showHint(hint); });
+            labels.add("字幕：" + (cues.isEmpty() ? "无字幕文件"
+                    : (subtitleOn ? "开" : "关") + "（" + subtitleState + "）"));
+            actions.add(() -> {
+                if (cues.isEmpty()) {
+                    hint.setText("没找到同名 .srt/.ass 字幕");
+                } else {
+                    subtitleOn = !subtitleOn;
+                    prefs.edit().putBoolean("subtitleOn", subtitleOn).apply();
+                    hint.setText(subtitleOn ? "字幕已开" : "字幕已关");
+                    updateSubtitle();
+                }
+                showHint(hint);
+                setControlsVisible(true);
+            });
+            boolean skipOn = !skipTempOff
+                    && (prefs.getBoolean("skipIntroOn", false)
+                        || prefs.getBoolean("skipOutroOn", false));
+            labels.add("片头片尾跳过：" + (skipOn ? "开" : "关") + "（本次点按切换）");
+            actions.add(() -> {
+                skipTempOff = !skipTempOff;
+                if (!skipTempOff && player != null && playerReady) {
+                    long target = Core.introSkipTarget(
+                            prefs.getBoolean("skipIntroOn", false),
+                            prefs.getInt("skipIntroSec", 0),
+                            safePos(), player.getDuration());
+                    if (target > safePos()) player.seekTo((int) target);
+                }
+                hint.setText(skipTempOff ? "本次已关片头片尾跳过" : "本次已开片头片尾跳过");
+                showHint(hint);
+                setControlsVisible(true);
+            });
+            labels.add("用其他播放器打开");
+            actions.add(() -> openExternal(it, safePos()));
+            String sleepLabel = sleepAtEnd ? "播完本集"
+                    : sleepAtMs > 0 ? "约 " + Math.max(1,
+                            (sleepAtMs - System.currentTimeMillis()) / 60000) + " 分钟后"
+                    : "关";
+            labels.add("睡眠定时：" + sleepLabel + "（点按切换）");
+            actions.add(() -> {
+                // cycle: 关 -> 30分钟 -> 60分钟 -> 播完本集 -> 关
+                if (sleepAtEnd) {
+                    sleepAtEnd = false; sleepAtMs = 0;
+                    hint.setText("睡眠定时已关");
+                } else if (sleepAtMs == 0) {
+                    sleepAtMs = System.currentTimeMillis() + 30 * 60000L;
+                    hint.setText("30 分钟后自动暂停");
+                } else if (sleepAtMs - System.currentTimeMillis() <= 31 * 60000L) {
+                    sleepAtMs = System.currentTimeMillis() + 60 * 60000L;
+                    hint.setText("60 分钟后自动暂停");
+                } else {
+                    sleepAtMs = 0; sleepAtEnd = true;
+                    hint.setText("播完这一集就停");
+                }
+                showHint(hint);
+                setControlsVisible(true);
+            });
+            showPanel(it.title, labels, actions);
+        });
+        fillTopBtn.setOnClickListener(v -> fillBtn.performClick());
+
+        bBack.setOnClickListener(v -> { savePos(); showDetail(it); });
+        playBtn.setOnClickListener(v -> togglePlay());
+        speedBtn.setOnClickListener(v -> {
+            speedIdx = (speedIdx + 1) % Core.SPEEDS.length;
+            applySpeed();
+            hint.setText("倍速 " + Core.speedLabel(speedIdx));
+            showHint(hint);
+            updatePlayUi();
+            setControlsVisible(true);
+        });
+        orientBtn.setOnClickListener(v -> {
+            if (!orientTapAllowed()) return;
+            // Screen orientation toggle, separate from picture rotation:
+            // manual choice wins over auto for this playback, angle kept.
+            // Toggle off the REAL screen orientation (machine handles
+            // in-flight cancel vs stale-flag desync) and force the
+            // request so dedupe can never swallow the tap.
+            orient.toggle(actualPortrait(), System.currentTimeMillis());
+            applyOrient(true);
+            hint.setText(orient.portrait ? "已切竖屏" : "已切横屏");
+            showHint(hint);
+            setControlsVisible(true);
+        });
+        rotateBtn.setOnClickListener(v -> {
+            if (!rotateTapAllowed()) return;
+            // Multi-step picture rotation: each tap turns the picture 90° clockwise,
+            // for videos that lie sideways. Screen follows the effective shape.
+            rotateDeg = (rotateDeg + 90) % 360;
+            if (!orient.manualScreen) {
+                boolean want;
+                if (videoW > 0 && videoH > 0) {
+                    boolean swap = rotateDeg % 180 != 0;
+                    want = swap ? videoW > videoH : videoH > videoW;
+                } else want = rotateDeg % 180 != 0;
+                orient.rotateTo(want, System.currentTimeMillis());
+            } else orient.markManualAny();
+            applyOrient();
+            hint.setText(rotateDeg == 0 ? "画面已转正（0°）" : "画面旋转 " + rotateDeg + "°");
+            showHint(hint);
+            setControlsVisible(true);
+        });
+        fillBtn.setOnClickListener(v -> {
+            fillMode = !fillMode;
+            fitSurface(videoW, videoH);
+            hint.setText(fillMode ? "铺满屏幕" : "适应屏幕");
+            showHint(hint);
+            updatePlayUi();
+            setControlsVisible(true);
+        });
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && player != null && playerReady) {
+                    try {
+                        long dur = player.getDuration();
+                        if (dur > 0) timeTv.setText(fmtTime(dur * progress / 1000));
+                    } catch (Exception ignored) {}
+                }
+            }
+            public void onStartTrackingTouch(SeekBar sb) {
+                seeking = true;
+                ui.removeCallbacksAndMessages("controls");
+            }
+            public void onStopTrackingTouch(SeekBar sb) {
+                seeking = false;
+                if (player != null && playerReady) {
+                    try {
+                        long dur = player.getDuration();
+                        if (dur > 0) player.seekTo((int) (dur * sb.getProgress() / 1000));
+                        savePos();
+                    } catch (Exception ignored) {}
+                }
+                updateProgress();
+                scheduleHideControls();
+            }
+        });
+
+        surfaceView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                if (player != null) { // surface recreated: reattach once, keep progress
+                    try {
+                        // Attach the new surface BEFORE releasing the old
+                        // wrapper; releasing a surface still attached to
+                        // the player can hang the native decoder.
+                        Surface old = playSurface;
+                        playSurface = surfaceFor(st);
+                        player.setSurface(playSurface);
+                        if (old != null && old != playSurface) old.release();
+                        postFit();
+                        if (wasPlaying && playerReady && !player.isPlaying()) player.start();
+                    } catch (Exception ignored) {}
+                    updatePlayUi();
+                } else startPlayer(it, resumeMs, surfaceFor(st), hint, errTv);
+            }
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                postFit(); // coalesced; fitSurface no-ops when size unchanged
+            }
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                // Stale callback for an already-replaced texture: touching
+                // the player/playSurface here would detach and release the
+                // NEW surface. Ignore it.
+                if (st != playST) return true;
+                playST = null;
+                try {
+                    wasPlaying = player != null && playerReady && player.isPlaying();
+                    // No pause()/savePos() native churn on the main thread
+                    // during rotation teardown (4K decoder pause+detach
+                    // can block for seconds = apparent freeze). Playback
+                    // keeps its position; video resumes on reattach.
+                    // Real exit goes through stopVideo()/onPause().
+                    if (player != null) player.setSurface(null);
+                } catch (Exception ignored) { wasPlaying = false; }
+                if (playSurface != null) { playSurface.release(); playSurface = null; }
+                return true;
+            }
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {}
+        });
+
+        // Gesture map (direction decides, so they don't fight each other):
+        //   horizontal swipe      = seek back/forward (release to jump)
+        //   left-half vertical    = brightness, right-half vertical = volume
+        //   double-tap left/right = -10s / +10s, double-tap middle = fill/fit
+        //   single tap            = show/hide the control layer
+        // Listener is on the full-screen ROOT, so taps on the
+        // portrait black bars count too; coordinates/zones are
+        // screen-relative. Buttons, seekbars and the side panel
+        // consume their touches before root ever sees them.
+        AudioManager am = audioMgr;
+        final float[] downX = {0}, downY = {0}, lastY = {0};
+        final long[] downAt = {0}, seekFrom = {0}, seekDelta = {0};
+        final int[] mode = {0}; // 0 undecided, 1 horiz seek, 2 vertical, 3 long-press, 4 cancelled
+        root.setOnTouchListener((v, ev) -> {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX[0] = ev.getX(); downY[0] = lastY[0] = ev.getY();
+                    downAt[0] = System.currentTimeMillis(); mode[0] = 0; seekDelta[0] = 0;
+                    // Touching pauses auto-hide and cancels a pending
+                    // tap-to-hide: the layer must not vanish mid-touch
+                    // or while a second tap (double-tap) is landing.
+                    ui.removeCallbacksAndMessages("controls");
+                    ui.removeCallbacksAndMessages("tap");
+                    ui.postDelayed(() -> {
+                        if (mode[0] == 0 && inPlayer) {
+                            mode[0] = 3; longPressSpeed = true; applySpeed();
+                            hint.setText("2× 快进中，松手恢复");
+                            ui.removeCallbacksAndMessages("hint");
+                            hint.setVisibility(View.VISIBLE);
+                        }
+                    }, "longpress", 450);
+                    try { seekFrom[0] = (player != null && playerReady)
+                            ? player.getCurrentPosition() : 0; }
+                    catch (Exception ignored) { seekFrom[0] = 0; }
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = ev.getX() - downX[0], dyTotal = ev.getY() - downY[0];
+                    if (mode[0] == 3) return true;
+                    if (mode[0] == 0) {
+                        if (Math.max(Math.abs(dx), Math.abs(dyTotal)) < dp(24)) return true;
+                        ui.removeCallbacksAndMessages("longpress");
+                        mode[0] = Math.abs(dx) > Math.abs(dyTotal) ? 1 : 2;
+                    }
+                    if (mode[0] == 1) { // horizontal: preview seek target
+                        long dur = 0;
+                        try { if (player != null && playerReady) dur = player.getDuration(); }
+                        catch (Exception ignored) {}
+                        seekDelta[0] = Core.swipeSeekMs(dx, v.getWidth(), dur);
+                        long target = Core.clampSeek(seekFrom[0], seekDelta[0], dur);
+                        long secs = seekDelta[0] / 1000;
+                        hint.setText((secs >= 0 ? "» +" : "« ") + secs + " 秒\n"
+                                + fmtTime(target) + (dur > 0 ? " / " + fmtTime(dur) : ""));
+                        ui.removeCallbacksAndMessages("hint");
+                        hint.setVisibility(View.VISIBLE);
+                        return true;
+                    }
+                    float dy = lastY[0] - ev.getY();
+                    if (Math.abs(dy) < dp(24)) return true;
+                    lastY[0] = ev.getY();
+                    if (downX[0] < v.getWidth() / 2f) {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        float cur = lp.screenBrightness < 0 ? 0.5f : lp.screenBrightness;
+                        lp.screenBrightness = Math.max(0.02f, Math.min(1f, cur + dy / v.getHeight()));
+                        getWindow().setAttributes(lp);
+                        hint.setText("亮度 " + (int) (lp.screenBrightness * 100) + "%");
+                    } else if (am != null) {
+                        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                        int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                        int nv = Math.max(0, Math.min(max, cur + (dy > 0 ? 1 : -1)));
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0);
+                        hint.setText("音量 " + nv + "/" + max);
+                    }
+                    showHint(hint);
+                    return true;
+                }
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    // Second finger: abandon this gesture cleanly so a
+                    // stray UP can't toggle controls or jump-seek.
+                    ui.removeCallbacksAndMessages("longpress");
+                    if (mode[0] == 3) { longPressSpeed = false; applySpeed(); }
+                    mode[0] = 4;
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    ui.removeCallbacksAndMessages("longpress");
+                    if (mode[0] == 3) {
+                        longPressSpeed = false; applySpeed();
+                        hint.setText("倍速 " + Core.speedLabel(speedIdx));
+                        showHint(hint);
+                        mode[0] = 0;
+                        refreshControlsTimer();
+                        return true;
+                    }
+                    if (mode[0] == 1) { // release: actually jump
+                        if (seekDelta[0] != 0) seekBy(seekFrom[0], seekDelta[0], hint);
+                        else showHint(hint);
+                        mode[0] = 0;
+                        setControlsVisible(true); // show where you landed
+                        return true;
+                    }
+                    if (mode[0] == 2) { // brightness/volume swipe done
+                        mode[0] = 0;
+                        refreshControlsTimer();
+                        return true;
+                    }
+                    if (mode[0] == 0
+                            && System.currentTimeMillis() - downAt[0] < 420) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastTapAt < 320) { // double tap, by zone
+                            lastTapAt = 0;
+                            ui.removeCallbacksAndMessages("tap");
+                            float x = ev.getX(), w = v.getWidth();
+                            if (x < w * 0.4f) seekBy(-1, -10_000, hint);
+                            else if (x > w * 0.6f) seekBy(-1, 10_000, hint);
+                            else {
+                                fillMode = !fillMode;
+                                fitSurface(videoW, videoH);
+                                hint.setText(fillMode ? "铺满屏幕" : "适应屏幕");
+                                showHint(hint);
+                                updatePlayUi();
+                            }
+                            // Double-tap never hides the layer: keep it
+                            // up (it was shown on the first tap) and
+                            // restart its visible window.
+                            setControlsVisible(true);
+                        } else {
+                            lastTapAt = now;
+                            int act = ctrl.tap(canAutoHideControls());
+                            if (act == Core.ControlsMachine.TAP_SHOW_NOW) {
+                                // Hidden -> show IMMEDIATELY. Waiting
+                                // out the double-tap window here is
+                                // what made taps feel dead.
+                                setControlsVisible(true);
+                            } else if (act
+                                    == Core.ControlsMachine.TAP_HIDE_LATER) {
+                                // Visible+playing: hide after the
+                                // double-tap window, unless a second
+                                // tap turns this into a double-tap.
+                                ui.postDelayed(
+                                        () -> setControlsVisible(false),
+                                        "tap", 320);
+                                refreshControlsTimer();
+                            } else {
+                                // Paused/buffering/loading: resident.
+                                setControlsVisible(true);
+                            }
+                        }
+                    } else {
+                        refreshControlsTimer();
+                    }
+                    mode[0] = 0;
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    ui.removeCallbacksAndMessages("longpress");
+                    if (mode[0] == 3) { longPressSpeed = false; applySpeed(); }
+                    mode[0] = 0;
+                    refreshControlsTimer();
+                    return true;
+            }
+            return false;
+        });
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setContentView(root);
+        applyPlayerRow(getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT);
+        loadSubtitles(it);
+        // Resident while loading; onPrepared arms the auto-hide
+        // window once playback actually starts.
+        ctrl.reset();
+        applyControlsVisibility();
+        updatePlayUi();
+        refreshControlsTimer();
+        ui.removeCallbacks(tick);
+        ui.post(tick);
+    }
+    void showHint(TextView hint) {
+        hint.setVisibility(View.VISIBLE);
+        ui.removeCallbacksAndMessages("hint");
+        ui.postDelayed(() -> hint.setVisibility(View.GONE), "hint", 700);
+    }
+    long safePos() {
+        try { return player != null && playerReady ? player.getCurrentPosition() : playResumeMs; }
+        catch (Exception ignored) { return playResumeMs; }
+    }
+    // One Surface wrapper per SurfaceTexture, reused across retry/reattach
+    // instead of stacking new wrappers around the same texture.
+    Surface surfaceFor(SurfaceTexture st) {
+        if (st == null) return null;
+        if (playST == st && playSurface != null) return playSurface;
+        playST = st;
+        return new Surface(st);
+    }
+    void startPlayer(Core.Item it, long resumeMs, Surface surface, TextView hint, TextView errTv) {
+        releasePlayer();
+        playerReady = false; playResumeMs = resumeMs;
+        hint.setVisibility(View.GONE);
+        startLoading();
+        try {
+            player = new MediaPlayer();
+            if (playSurface != null && playSurface != surface) playSurface.release();
+            playSurface = surface;
+            player.setSurface(playSurface);
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
+            // CD2 WebDAV 匿名关：必须带 Authorization 头，拼 URL 里的账号密码播放器不认。
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Authorization", authFor(it));
+            player.setDataSource(this, Uri.parse(it.videoUrl), headers);
+            player.setOnPreparedListener(mp -> {
+                playerReady = true;
+                playbackStarted = true;
+                syncDisc();
+                stopLoading();
+                hint.setVisibility(View.GONE);
+                autoOrient(mp.getVideoWidth(), mp.getVideoHeight());
+                fitSurface(mp.getVideoWidth(), mp.getVideoHeight());
+                long startMs = Core.introSkipTarget(
+                        prefs.getBoolean("skipIntroOn", false) && !skipTempOff,
+                        prefs.getInt("skipIntroSec", 0), resumeMs, mp.getDuration());
+                if (startMs > 0) mp.seekTo((int) startMs);
+                mp.start();
+                applySpeed();
+                updatePlayUi();
+                setControlsVisible(true);
+            });
+            player.setOnVideoSizeChangedListener((mp, w, h) -> { autoOrient(w, h); fitSurface(w, h); });
+            player.setOnBufferingUpdateListener((mp, pct) -> {
+                bufferPct = pct;
+                if (loadingBox != null && loadingBox.getVisibility() == View.VISIBLE)
+                    updateLoadingText();
+            });
+            player.setOnInfoListener((mp, what, extra) -> {
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    bufferingNow = true;
+                    setControlsVisible(true); // resident while buffering
+                    if (loadStartedAt == 0) loadStartedAt = System.currentTimeMillis();
+                    if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+                    if (loadSpin != null) loadSpin.setVisibility(View.VISIBLE);
+                    if (retryBtn != null) retryBtn.setVisibility(View.GONE);
+                    if (externalBtn != null) externalBtn.setVisibility(View.GONE);
+                    updateLoadingText();
+                    ui.removeCallbacksAndMessages("loading");
+                    ui.postDelayed(loadTick, "loading", 500);
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    bufferingNow = false;
+                    if (playerReady) stopLoading();
+                    refreshControlsTimer(); // playing again: full window
+                }
+                return true;
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                playerReady = false;
+                stopLoading();
+                if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+                if (loadSpin != null) loadSpin.setVisibility(View.GONE);
+                if (loadTv != null) loadTv.setText("播放失败，点重试再试一次");
+                if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+                if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+                hint.setVisibility(View.GONE);
+                errTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n文件：" + it.fileName
+                        + "\n" + errHint(extra));
+                errTv.setVisibility(View.VISIBLE);
+                updatePlayUi();
+                setControlsVisible(true);
+                return true;
+            });
+            player.setOnCompletionListener(mp -> {
+                playerReady = false;
+                stopLoading();
+                prefs.edit().remove("pos_" + md5(it.videoUrl))
+                        .putBoolean("watched_" + md5(it.videoUrl), true).apply();
+                hint.setText(sleepAtEnd ? "播放结束（睡眠定时）" : "播放结束");
+                sleepAtEnd = false;
+                showHint(hint);
+                updatePlayUi();
+                setControlsVisible(true);
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            stopLoading();
+            if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+            if (loadSpin != null) loadSpin.setVisibility(View.GONE);
+            if (loadTv != null) loadTv.setText("播放失败，点重试再试一次");
+            if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+            if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+            String hint2 = Core.netHint(e.getMessage());
+            errTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
+                    + (hint2 != null ? hint2 : e.getMessage()));
+            errTv.setVisibility(View.VISIBLE);
+            hint.setVisibility(View.GONE);
+        }
+    }
+    String errHint(int extra) {
+        switch (extra) {
+            case MediaPlayer.MEDIA_ERROR_IO: return "读不到文件数据：可能是 CD2 没开/网络断了，或账号密码不对（401）、路径不存在（404），回设置检查片源或用「浏览目录」重选。";
+            case MediaPlayer.MEDIA_ERROR_MALFORMED: return "文件数据有问题，或格式损坏。";
+            case MediaPlayer.MEDIA_ERROR_UNSUPPORTED: return "安卓原生播放器不支持这个编码（mkv/rmvb/HDR/杜比常见），点「用其他播放器打开」换 MX/VLC/Kodi 试。";
+            case MediaPlayer.MEDIA_ERROR_TIMED_OUT: return Core.netHint("timeout");
+            default: return "安卓原生播放器可能不支持这个格式（mkv/rmvb/HDR 常见），点「用其他播放器打开」换 MX/VLC/Kodi 试。";
+        }
+    }
+    void fitSurface(int vw, int vh) {
+        if (vw > 0 && vh > 0) { videoW = vw; videoH = vh; }
+        if (surfaceView == null || videoW <= 0 || videoH <= 0) return;
+        View parent = (View) surfaceView.getParent();
+        int sw = parent != null && parent.getWidth() > 0 ? parent.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        int sh = parent != null && parent.getHeight() > 0 ? parent.getHeight()
+                : getResources().getDisplayMetrics().heightPixels;
+        if (sw <= 0 || sh <= 0) return;
+        boolean swap = rotateDeg % 180 != 0;
+        int effW = swap ? videoH : videoW, effH = swap ? videoW : videoH;
+        float scale = fillMode ? Math.max((float) sw / effW, (float) sh / effH)
+                : Math.min((float) sw / effW, (float) sh / effH);
+        // Layout keeps the unrotated size; View rotation turns the picture itself,
+        // so the on-screen box is effW x effH and nothing is stretched or cropped.
+        int nw = Math.max(1, Math.round(videoW * scale));
+        int nh = Math.max(1, Math.round(videoH * scale));
+        android.view.ViewGroup.LayoutParams cur = surfaceView.getLayoutParams();
+        // Skip identical layout params: re-setting them on every size/config
+        // callback caused layout -> sizeChanged -> fit feedback churn.
+        if (cur == null || cur.width != nw || cur.height != nh)
+            surfaceView.setLayoutParams(new FrameLayout.LayoutParams(nw, nh, Gravity.CENTER));
+        if (surfaceView.getRotation() != rotateDeg) surfaceView.setRotation(rotateDeg);
+    }
+    void releasePlayer() {
+        if (player != null) {
+            try { player.release(); } catch (Exception ignored) {}
+            player = null; playerReady = false;
+        }
+    }
+    void savePos() {
+        try {
+            if (player != null && playerReady && playing != null && !playing.demo) {
+                int pos = player.getCurrentPosition();
+                if (pos > 0) {
+                    SharedPreferences.Editor ed = prefs.edit()
+                            .putLong("pos_" + md5(playing.videoUrl), pos)
+                            .putLong("time_" + md5(playing.videoUrl), System.currentTimeMillis());
+                    try {
+                        int dur = player.getDuration();
+                        if (dur > 0) {
+                            ed.putLong("dur_" + md5(playing.videoUrl), dur);
+                            if (pos * 100L >= dur * 95L)
+                                ed.putBoolean("watched_" + md5(playing.videoUrl), true);
+                        }
+                    } catch (Exception ignored) {}
+                    ed.apply();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+    void stopVideo() {
+        savePos();
+        releasePlayer();
+        ui.removeCallbacks(tick);
+        ui.removeCallbacksAndMessages("controls");
+        ui.removeCallbacksAndMessages("tap");
+        ui.removeCallbacksAndMessages("loading");
+        ui.removeCallbacksAndMessages("orientwatch");
+        stopOrientListener();
+        orientBtn = null; rotateBtn = null;
+        ui.removeCallbacks(fitLater);
+        controls = null; seekBar = null; timeTv = null; playBtn = null; fillBtn = null; speedBtn = null;
+        subtitleTv = null; tipTv = null; bottomBox = null; epBtn = null; lineBtn = null;
+        cues = new ArrayList<>(); sleepAtMs = 0; sleepAtEnd = false;
+        fillTopBtn = null; nextBtn = null; volBtn = null; volBar = null; volPctTv = null;
+        durTimeTv = null; clockTv = null; netTv = null; battTv = null;
+        if (discAnim != null) { discAnim.cancel(); discAnim = null; }
+        discCol = null; discWrap = null; panelView = null; panelBox = null;
+        loadingBox = null; loadTv = null; retryBtn = null; externalBtn = null; loadSpin = null; bufferingNow = false;
+        longPressSpeed = false; ui.removeCallbacksAndMessages("longpress");
+        surfaceView = null; playST = null;
+        if (playSurface != null) { playSurface.release(); playSurface = null; }
+        rotateDeg = 0;
+        wasPlaying = false;
+        if (inPlayer) exitFullscreen();
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    @Override public void onBackPressed() {
+        if (surfaceView != null && playing != null) { savePos(); showDetail(playing); }
+        else super.onBackPressed();
+    }
+
+    // ---------- Index cache ----------
+    final Object indexSaveLock = new Object();
+    List<Core.Item> pendingIndexSnap;
+    boolean indexSaveRunning = false;
+    /** Never serialize the whole index on the UI thread (2207 items at
+     *  scan completion froze the summary). Coalesced background saves:
+     *  at most one running + latest snapshot queued, throttled unless
+     *  forced. Snapshot copies fields so backfill mutation can't race. */
+    void saveIndex() { scheduleIndexSave(false); }
+    void scheduleIndexSave(boolean force) {
+        if (demoMode) return;
+        List<Core.Item> snap = new ArrayList<>(items.size());
+        for (Core.Item it : items) snap.add(copyItem(it));
+        synchronized (indexSaveLock) {
+            long now = System.currentTimeMillis();
+            if (!force && !indexSaveRunning
+                    && now - lastIndexSaveAt < 10000
+                    && pendingIndexSnap == null) {
+                pendingIndexSnap = snap;
+                ui.postDelayed(() -> scheduleIndexSave(true), 10000);
+                return;
+            }
+            pendingIndexSnap = snap;
+            if (indexSaveRunning) return;
+            indexSaveRunning = true;
+        }
+        indexPool.execute(() -> {
+            while (true) {
+                List<Core.Item> cur;
+                synchronized (indexSaveLock) {
+                    cur = pendingIndexSnap;
+                    pendingIndexSnap = null;
+                    if (cur == null) { indexSaveRunning = false; return; }
+                    lastIndexSaveAt = System.currentTimeMillis();
+                }
+                saveIndexSnapshot(cur);
+            }
+        });
+    }
+    /** Whole-index JSON via temp file + rename, so a kill mid-write on a
+     *  10000-item library can't corrupt the previous index. Callers on
+     *  hot paths pass a snapshot and run this off the UI thread. */
+    void saveIndexSnapshot(List<Core.Item> snap) {
+        synchronized (indexSaveLock) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (Core.Item it : snap) {
+                JSONObject o = new JSONObject();
+                o.put("t", it.title); o.put("y", it.year); o.put("p", it.plot);
+                o.put("c", it.category); o.put("v", it.videoUrl); o.put("po", it.posterUrl);
+                o.put("f", it.fileName); o.put("m", it.modified); o.put("n", it.nfoUrl);
+                o.put("si", it.srcId); o.put("sn", it.srcName); o.put("z", it.size);
+                o.put("ac", it.actors); o.put("ge", it.genres);
+                o.put("ra", it.rating); o.put("rt", it.runtime);
+                o.put("su", it.subtitleUrl); o.put("sun", it.subtitleName);
+                o.put("nc", it.nfoChecked);
+                o.put("nz", it.nfoSize); o.put("nm", it.nfoModified);
+                arr.put(o);
+            }
+            File tmp = new File(getFilesDir(), "index.json.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(arr.toString().getBytes(StandardCharsets.UTF_8)); fos.close();
+            if (!tmp.renameTo(new File(getFilesDir(), "index.json")))
+                tmp.delete();
+        } catch (Exception ignored) {}
+        }
+    }
+    void loadIndex() {
+        try {
+            File f = new File(getFilesDir(), "index.json");
+            if (!f.exists()) return;
+            String s = readAll(new FileInputStream(f), 64_000_000);
+            JSONArray arr = new JSONArray(s);
+            items = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                Core.Item it = new Core.Item();
+                it.title = o.optString("t"); it.year = o.optString("y"); it.plot = o.optString("p");
+                it.category = o.optString("c", "未分类"); it.videoUrl = o.optString("v");
+                it.posterUrl = o.optString("po"); it.fileName = o.optString("f");
+                it.modified = o.optLong("m"); it.nfoUrl = o.optString("n");
+                it.srcId = o.optString("si"); it.srcName = o.optString("sn"); it.size = o.optLong("z");
+                it.actors = o.optString("ac"); it.genres = o.optString("ge");
+                it.rating = o.optString("ra"); it.runtime = o.optString("rt");
+                it.subtitleUrl = o.optString("su"); it.subtitleName = o.optString("sun");
+                it.nfoChecked = o.optBoolean("nc");
+                it.nfoSize = o.optLong("nz"); it.nfoModified = o.optLong("nm");
+                items.add(it);
+            }
+        } catch (Exception ignored) { items = new ArrayList<>(); }
+    }
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+}
