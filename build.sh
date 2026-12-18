@@ -3,7 +3,7 @@
 # Toolchain lookup (first match wins):
 #   JAVA_HOME / ANDROID_SDK_ROOT / ANDROID_HOME env vars,
 #   else $HOME/workspace/tools/{jdk,android-sdk} (author's layout).
-# Output APK: $OUT, default ./gaoda-poster-wall-v0.4.15.apk
+# Output APK: $OUT, default ./gaoda-poster-wall-v0.4.16.apk
 # Signing: debug.keystore next to this script; auto-generated if absent.
 # NOTE: in-app updates only install over builds signed with the SAME key.
 set -e
@@ -21,7 +21,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 JAVAC="$JAVA_HOME/bin/javac"; JAVA="$JAVA_HOME/bin/java"; KEYTOOL="$JAVA_HOME/bin/keytool"
 BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
-OUT="${OUT:-$PWD/gaoda-poster-wall-v0.4.15.apk}"
+OUT="${OUT:-$PWD/gaoda-poster-wall-v0.4.16.apk}"
 rm -rf build && mkdir -p build/classes build/dex
 "$JAVAC" -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR" -d build/classes \
   $(find src -name '*.java')
@@ -31,9 +31,16 @@ rm -rf build && mkdir -p build/classes build/dex
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/unsigned.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml build/res.zip
 python3 - <<'PYEOF'
-import zipfile
+import os, zipfile
 with zipfile.ZipFile("build/unsigned.apk", "a", zipfile.ZIP_DEFLATED) as z:
     z.write("build/dex/classes.dex", "classes.dex")
+    # Assets stored uncompressed so AssetManager.openFd() can hand the
+    # splash video straight to MediaPlayer.
+    if os.path.isdir("assets"):
+        for root, _dirs, files in os.walk("assets"):
+            for f in files:
+                p = os.path.join(root, f)
+                z.write(p, p, compress_type=zipfile.ZIP_STORED)
 PYEOF
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 if [ ! -f debug.keystore ]; then

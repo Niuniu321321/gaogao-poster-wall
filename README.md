@@ -22,6 +22,7 @@
   外挂 .srt/.ass 字幕、片头片尾跳过、睡眠定时
 - ISO/IMG 入库但原生播不了，可用其他播放器打开
 - 隐私锁（PIN）、观看记录清空、应用内检查更新（GitHub Releases）
+- 4 秒开机画面（小高达守海报墙，点按可跳过，设置里可关）
 
 片源密码只存在手机本机（应用私有存储），不上传任何服务器。
 
@@ -38,7 +39,7 @@
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
-./build.sh            # 产物 ./gaoda-poster-wall-v0.4.15.apk，可用 OUT= 指定路径
+./build.sh            # 产物 ./gaoda-poster-wall-v0.4.16.apk，可用 OUT= 指定路径
 ```
 
 签名用脚本同目录的 `debug.keystore`，不存在时自动生成一个 debug 签名。

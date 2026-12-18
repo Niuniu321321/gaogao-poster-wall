@@ -12,6 +12,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -115,7 +116,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.4.15";
+    static final String APP_VERSION = "0.4.16";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaoda-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -278,11 +279,22 @@ public class MainActivity extends Activity {
         ui.postDelayed(fitLater, 60);
     }
 
+    // ---- Splash video (v0.4.16): cold start only, tap to skip ----
+    boolean splashActive = false;
+    MediaPlayer splashPlayer;
+    final Runnable splashTimeout = this::finishSplash;
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         sortMode = prefs.getInt("sortMode", 0);
         newUrls = new java.util.HashSet<>(prefs.getStringSet("newUrls", new java.util.HashSet<>()));
+        // Splash first (cold start only: onResume never replays it);
+        // the privacy lock still gates everything after it.
+        if (prefs.getBoolean("splashOn", true)) showSplash();
+        else startMain();
+    }
+    void startMain() {
         loadIndex();
         if (ScanService.running) { scanning = true; scanStatus = ScanService.statusText; }
         if (pinEnabled()) { locked = true; showLockScreen(); }
@@ -292,6 +304,76 @@ public class MainActivity extends Activity {
         ui.postDelayed(() -> {
             if (!demoMode && !scanning) enqueueNfoBackfill(uncheckedNfoItems());
         }, 3000);
+    }
+    void showSplash() {
+        splashActive = true;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF120D08); // warm dark, blends with video edges
+        TextureView tv = new TextureView(this);
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        int sh = getResources().getDisplayMetrics().heightPixels;
+        // Fit 720x960 (3:4) inside the screen, never stretch.
+        int vw = sw, vh = sw * 4 / 3;
+        if (vh > sh) { vh = sh; vw = sh * 3 / 4; }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(vw, vh);
+        lp.gravity = Gravity.CENTER;
+        root.addView(tv, lp);
+        TextView hint = tv("点按跳过", T_CAPTION, 0x99FFFFFF);
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2);
+        hp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        hp.bottomMargin = dp(28);
+        root.addView(hint, hp);
+        root.setOnClickListener(v -> finishSplash());
+        setContentView(root);
+        // Hard cap: whatever happens, home/lock shows within ~4.5s.
+        ui.postDelayed(splashTimeout, 4500);
+        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                if (!splashActive) return;
+                try {
+                    splashPlayer = new MediaPlayer();
+                    splashPlayer.setSurface(new Surface(st));
+                    AssetFileDescriptor afd = getAssets().openFd("splash.mp4");
+                    splashPlayer.setDataSource(afd.getFileDescriptor(),
+                            afd.getStartOffset(), afd.getLength());
+                    afd.close();
+                    splashPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build());
+                    splashPlayer.setOnPreparedListener(mp -> {
+                        if (splashActive) { try { mp.start(); } catch (Exception e) { finishSplash(); } }
+                    });
+                    splashPlayer.setOnCompletionListener(mp -> finishSplash());
+                    splashPlayer.setOnErrorListener((mp, what, extra) -> {
+                        finishSplash();
+                        return true;
+                    });
+                    splashPlayer.prepareAsync();
+                } catch (Exception e) {
+                    finishSplash();
+                }
+            }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {}
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                if (splashPlayer != null) {
+                    try { splashPlayer.setSurface(null); } catch (Exception ignored) {}
+                }
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
+        });
+    }
+    void finishSplash() {
+        if (!splashActive) return;
+        splashActive = false;
+        ui.removeCallbacks(splashTimeout);
+        if (splashPlayer != null) {
+            try { splashPlayer.stop(); } catch (Exception ignored) {}
+            try { splashPlayer.release(); } catch (Exception ignored) {}
+            splashPlayer = null;
+        }
+        startMain();
     }
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
@@ -487,7 +569,19 @@ public class MainActivity extends Activity {
             updateScanBtn();
         }
     }
-    @Override protected void onPause() { super.onPause(); activityResumed = false; savePos();
+    @Override protected void onDestroy() {
+        ui.removeCallbacks(splashTimeout);
+        if (splashPlayer != null) {
+            try { splashPlayer.release(); } catch (Exception ignored) {}
+            splashPlayer = null;
+        }
+        splashActive = false;
+        super.onDestroy();
+    }
+    @Override protected void onPause() { super.onPause(); activityResumed = false;
+        // Backgrounded mid-splash: skip it, never replay on return.
+        if (splashActive) finishSplash();
+        savePos();
         stopOrientListener();
         backgroundAt = System.currentTimeMillis();
         try { if (player != null && playerReady && player.isPlaying()) player.pause(); } catch (Exception ignored) {}
@@ -2032,7 +2126,10 @@ public class MainActivity extends Activity {
         Button bIntro = btn("");
         Button bOutro = btn("");
         Button bCols = btn("");
+        Button bSplash = btn("");
         Runnable upd = () -> {
+            bSplash.setText("开机画面：" + (prefs.getBoolean("splashOn", true)
+                    ? "开（4 秒 · 点按可跳过）" : "关") + " · 点按开关");
             bIntro.setText("跳过片头：" + (prefs.getBoolean("skipIntroOn", false)
                     ? "开（" + prefs.getInt("skipIntroSec", 0) + " 秒）" : "关")
                     + " · 点按开关");
@@ -2041,8 +2138,14 @@ public class MainActivity extends Activity {
                     + " · 点按开关");
             bCols.setText("海报墙列数：" + gridCols() + " 列 · 点按切换 2/3/4");
         };
-        for (Button b : new Button[]{bIntro, bOutro, bCols})
+        for (Button b : new Button[]{bIntro, bOutro, bCols, bSplash})
             b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bSplash.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("splashOn", true);
+            prefs.edit().putBoolean("splashOn", on).apply();
+            upd.run();
+            toast(on ? "开机画面已开，下次冷启动生效" : "开机画面已关");
+        });
         bIntro.setOnClickListener(v -> {
             prefs.edit().putBoolean("skipIntroOn",
                     !prefs.getBoolean("skipIntroOn", false)).apply();
@@ -2088,6 +2191,7 @@ public class MainActivity extends Activity {
         });
         card.addView(bSaveSec);
         card.addView(bCols);
+        card.addView(bSplash);
         TextView tip = tv("默认关闭，设好秒数再打开开关；续播已过片头不会重复跳，"
                 + "播放页「更多」里可临时开关。", T_SMALL, SUB);
         tip.setPadding(dp(2), dp(6), dp(2), 0);
