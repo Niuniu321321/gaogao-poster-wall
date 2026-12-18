@@ -5,7 +5,8 @@
 标题、简介、演员读同目录的 `.nfo`，不依赖在线刮削。
 
 包名 `com.niu.posterwall`，minSdk 26，targetSdk 34，纯 Java 手写界面，
-无 Gradle、无 AndroidX、无第三方依赖。
+无 AndroidX。v0.6.0 起内置 Chaquopy Python 3.11 运行时（arm64-v8a +
+armeabi-v7a 双 ABI，APK 约 31MB），在线页的 py 源在应用内直接运行。
 
 ## 功能
 
@@ -21,6 +22,10 @@
   左滑亮度右滑音量、横竖屏切换与转手机跟随、画面旋转、选集/线路切换、
   外挂 .srt/.ass 字幕、片头片尾跳过、睡眠定时
 - ISO/IMG 入库但原生播不了，可用其他播放器打开
+- 在线源（自己加，应用不内置任何片源）：TVBox 配置 JSON/XML 采集源、
+  type4 服务源、type3 py 源（应用内 Python 运行，含 requests/pycryptodome/bs4）；
+  猫源 JS / jar 蜘蛛仍需自有 drpy-node 类服务。py 源是你自己加的代码，
+  会在应用内执行，只加信得过的源
 - 隐私锁（PIN）、观看记录清空、应用内检查更新（GitHub Releases）
 - 4 秒开机画面（小机器人守海报墙，点按可跳过，设置里可关）
 
@@ -39,7 +44,8 @@
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
-./build.sh            # 产物 ./gaogao-poster-wall-v0.5.0.apk，可用 OUT= 指定路径
+./build.sh            # 无 Python 的轻量构建（在线 py 源不可用）
+python3 assemble.py   # 含 Python 运行时的完整构建（需先备 Chaquopy 资产，见 assemble.py 头注释）
 ```
 
 签名用脚本同目录的 `debug.keystore`，不存在时自动生成一个 debug 签名。
@@ -74,3 +80,11 @@ java -cp /tmp/pwtest TestCore
   （自动拼 `/config/1`）或完整配置地址，加载出的 type=4 服务源可直接进：
   分类 / 列表 / 搜索 / 详情 / 选集，播放时向服务要直链（带返回的 header）。
 - 本地 115/WebDAV 海报墙不受影响。
+
+
+## 第三方组件
+
+- Chaquopy 16.0.0（MIT）+ CPython 3.11（PSF License）
+- requests（Apache-2.0）、urllib3（MIT）、certifi（MPL-2.0）、
+  charset-normalizer（MIT）、idna（BSD）、pycryptodome（BSD/公有领域）、
+  beautifulsoup4（MIT）、soupsieve（MIT）

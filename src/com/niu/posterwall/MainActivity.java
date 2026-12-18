@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.5.1";
+    static final String APP_VERSION = "0.6.0";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -7658,10 +7658,10 @@ public class MainActivity extends Activity {
         onlineSite = null;
         LinearLayout root = col();
         root.addView(sectionTitle("◎ 在线源"));
-        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源、type4 服务源可直接用；猫源(JS)、py 源、"
-                + "jar 蜘蛛本地跑不了，先开手机 drpy-node，再把服务配置地址"
-                + " http://127.0.0.1:5757/config/1（同机）填到下面加载，里面的源就能进。"
-                + "地址都由你自己填，应用不内置任何片源。", T_SMALL, SUB);
+        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源、type4 服务源、py 源可直接用"
+                + "（py 源在应用内 Python 运行时里跑）；猫源(JS)、jar 蜘蛛仍需 drpy-node 服务。"
+                + "地址都由你自己填，应用不内置任何片源；py 源是你自己加的代码，"
+                + "会在应用内执行，只加你信得过的源。", T_SMALL, SUB);
         tip.setPadding(dp(2), dp(2), dp(2), dp(8));
         root.addView(tip);
 
@@ -7717,7 +7717,7 @@ public class MainActivity extends Activity {
                     });
                 } else {
                     b.setOnClickListener(v -> toast("「" + s.name + "」是" + s.kindLabel()
-                            + "，本地无运行时；先开 drpy-node，把服务配置地址"
+                            + "，本地无 JS/jar 运行时；先开 drpy-node，把服务配置地址"
                             + " http://127.0.0.1:5757/config/1 填到下面加载"));
                 }
                 root.addView(b);
@@ -7779,9 +7779,14 @@ public class MainActivity extends Activity {
                 : Online.searchUrl(s, onlineKeyword, onlinePage);
         pool.execute(() -> {
             try {
-                String body = httpGetText(url);
-                Online.Page pg = s.type == 0
-                        ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                Online.Page pg;
+                if (s.isPy()) {
+                    pg = fetchPyList(s);
+                } else {
+                    String body = httpGetText(url);
+                    pg = s.type == 0
+                            ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                }
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
                     if (!pg.cats.isEmpty()) onlineCats = pg.cats;
@@ -7793,11 +7798,35 @@ public class MainActivity extends Activity {
                     if (gen != onlineGen || onlineSite != s) return;
                     toast(s.type == 4
                             ? "连不上服务源（" + e.getMessage() + "）：先开 drpy-node 再试"
+                            : s.isPy() ? "py 源加载失败：" + e.getMessage()
                             : "加载失败：" + e.getMessage());
                     showOnlineSite(new Online.Page());
                 });
             }
         });
+    }
+
+    Online.Page fetchPyList(Online.Site s) throws Exception {
+        if (!onlineKeyword.isEmpty()) {
+            String body = PySpider.call(this, s, "search",
+                    "{\"key\":" + org.json.JSONObject.quote(onlineKeyword)
+                            + ",\"pg\":" + onlinePage + "}");
+            return Online.parseMacJson(body);
+        }
+        if (onlineCatId.isEmpty() && onlinePage <= 1) {
+            String body = PySpider.call(this, s, "home", "{}");
+            Online.Page pg = Online.parseMacJson(body);
+            if (!pg.vods.isEmpty() || pg.cats.isEmpty()) return pg;
+            // Home gave categories only: load first category as the wall.
+            onlineCatId = pg.cats.get(0).id;
+            Online.Page first = fetchPyList(s);
+            first.cats = pg.cats;
+            return first;
+        }
+        String body = PySpider.call(this, s, "category",
+                "{\"tid\":" + org.json.JSONObject.quote(onlineCatId)
+                        + ",\"pg\":" + onlinePage + "}");
+        return Online.parseMacJson(body);
     }
 
     void showOnlineSite(Online.Page pg) {
@@ -7946,9 +7975,16 @@ public class MainActivity extends Activity {
         int gen = ++onlineGen;
         pool.execute(() -> {
             try {
-                String body = httpGetText(Online.detailUrl(s, vod.id));
-                Online.Page pg = s.type == 0
-                        ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                Online.Page pg;
+                if (s.isPy()) {
+                    String body = PySpider.call(this, s, "detail",
+                            "{\"id\":" + org.json.JSONObject.quote(vod.id) + "}");
+                    pg = Online.parseMacJson(body);
+                } else {
+                    String body = httpGetText(Online.detailUrl(s, vod.id));
+                    pg = s.type == 0
+                            ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                }
                 ui.post(() -> {
                     if (gen != onlineGen) return;
                     if (pg.vods.isEmpty()) { toast("详情为空"); return; }
@@ -8036,6 +8072,33 @@ public class MainActivity extends Activity {
     }
 
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
+            toast("正在向 py 源要播放地址…");
+            int gen = ++onlineGen;
+            pool.execute(() -> {
+                try {
+                    String body = PySpider.call(this, s, "player",
+                            "{\"flag\":" + org.json.JSONObject.quote(line.name)
+                                    + ",\"id\":" + org.json.JSONObject.quote(ep.url) + "}");
+                    Online.PlayResult r = Online.parsePlayResult(body);
+                    ui.post(() -> {
+                        if (gen != onlineGen) return;
+                        if (r.url.isEmpty()) { toast("py 源没给出播放地址"); return; }
+                        if (!Online.isDirectPlayable(r.url)) {
+                            toast("py 源返回的不是直链（需解析），暂播不了"); return;
+                        }
+                        onlinePlayHeaders = r.header;
+                        Online.Episode real = new Online.Episode();
+                        real.name = ep.name; real.url = r.url;
+                        playOnlineDirect(s, vod, line, real);
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> { if (gen == onlineGen)
+                        toast("要播放地址失败：" + e.getMessage()); });
+                }
+            });
+            return;
+        }
         if (s.type == 4 && !Online.isDirectPlayable(ep.url)) {
             toast("正在向服务要播放地址…");
             int gen = ++onlineGen;

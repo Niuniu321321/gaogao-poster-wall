@@ -146,17 +146,22 @@ public class Online {
         public String key = "", name = "", api = "", ext = "", jar = "";
         public int type = -1;
         public boolean searchable = true;
-        /** type 0/1 collection APIs and type 4 service APIs run natively;
-         *  type 3 (jar/JS/py) needs a user-run service such as drpy-node. */
+        /** type3 py spiders run in the embedded Python runtime (v0.6.0);
+         *  jar/JS spiders still need a user-run service such as drpy-node. */
+        public boolean isPy() {
+            return type == 3 && api.toLowerCase(Locale.US).contains(".py")
+                    && api.startsWith("http");
+        }
         public boolean supported() {
-            return (type == 0 || type == 1 || type == 4) && api.startsWith("http");
+            return ((type == 0 || type == 1 || type == 4) && api.startsWith("http"))
+                    || isPy();
         }
         public String kindLabel() {
             if (type == 4) return "服务源·可进";
             if (type == 1) return "JSON源";
             if (type == 0) return "XML源";
-            if (type == 3) return api.toLowerCase(Locale.US).contains(".py")
-                    ? "py源·需服务" : "猫源/蜘蛛·需服务";
+            if (isPy()) return "py源·本地运行";
+            if (type == 3) return "猫源/蜘蛛·需服务";
             return "type" + type + "·不支持";
         }
     }

@@ -678,7 +678,7 @@ public class TestCore {
         List<Online.Site> sites = Online.parseTvBoxConfig(cfg);
         check(sites.size() == 4, "tvbox config site count");
         check(sites.get(0).supported() && sites.get(1).supported(), "type0/1 supported");
-        check(!sites.get(2).supported() && !sites.get(3).supported(), "type3 needs service");
+        check(!sites.get(2).supported() && sites.get(3).supported() && sites.get(3).isPy(), "type3 py local, jar needs service");
         check(sites.get(3).kindLabel().contains("py"), "py label");
         check(Online.listUrl(sites.get(0), "2", 3).contains("ac=videolist&t=2&pg=3"), "json list url");
         check(Online.searchUrl(sites.get(1), "电影", 1).contains("ac=list&wd="), "xml search url");
