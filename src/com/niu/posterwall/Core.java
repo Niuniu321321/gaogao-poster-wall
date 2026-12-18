@@ -2065,6 +2065,12 @@ public class Core {
         int idx = Math.max(0, Math.min(epIndex, count - 1)) / per;
         return Math.min(idx, (count - 1) / per);
     }
+    /** Outline radius must never exceed half the view height (R_PILL=999dp
+     *  as an outline radius is invalid on some HWUI paths). */
+    public static float clampOutlineRadius(float wantPx, int heightPx) {
+        if (heightPx <= 0) return 0f;
+        return Math.max(0f, Math.min(wantPx, heightPx / 2f));
+    }
     /** Score is displayable only when present and non-zero; never invent. */
     public static boolean hasScore(String score) {
         if (score == null) return false;

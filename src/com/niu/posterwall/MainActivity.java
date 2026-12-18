@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.0";
+    static final String APP_VERSION = "0.7.1";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -5380,12 +5380,59 @@ public class MainActivity extends Activity {
         return Bitmap.createScaledBitmap(b, w, h, true);
     }
     String md5(String s) {
+        String v = s == null ? "" : s;
         try {
-            byte[] d = MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+            byte[] d = MessageDigest.getInstance("MD5").digest(v.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
             for (byte x : d) sb.append(String.format("%02x", x));
             return sb.toString();
-        } catch (Exception e) { return String.valueOf(s.hashCode()); }
+        } catch (Exception e) { return String.valueOf(v.hashCode()); }
+    }
+    // Prefs typed getters throw ClassCastException if an older build (or a
+    // restored backup) stored a different type under the same key. Detail /
+    // play paths must never die on that: fall back to the default instead.
+    long safeLong(String key, long def) {
+        try { return prefs.getLong(key, def); }
+        catch (Exception e) {
+            try {
+                Object v = prefs.getAll().get(key);
+                if (v instanceof Number) return ((Number) v).longValue();
+                if (v instanceof String) return Long.parseLong((String) v);
+            } catch (Exception ignored) {}
+            return def;
+        }
+    }
+    boolean safeBool(String key, boolean def) {
+        try { return prefs.getBoolean(key, def); }
+        catch (Exception e) { return def; }
+    }
+    String safeString(String key, String def) {
+        try {
+            String v = prefs.getString(key, def);
+            return v == null ? def : v;
+        } catch (Exception e) { return def; }
+    }
+    // Play entry guard: a crash here used to exit the app with no message.
+    // Surface the error in a dialog and stay on the current page instead.
+    void guardPlay(String what, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) { showPlayError(what, t); }
+    }
+    void showPlayError(String what, Throwable t) {
+        try {
+            String msg = t == null ? "" : String.valueOf(t.getMessage());
+            if ("null".equals(msg)) msg = "";
+            new AlertDialog.Builder(this)
+                    .setTitle("播放没打开")
+                    .setMessage(what + "时出错，应用没有退出。\n"
+                            + (t == null ? "" : t.getClass().getSimpleName())
+                            + (msg.isEmpty() ? "" : "：" + msg)
+                            + "\n再点一次，或换一集/换条线路试；还不行把这行字发我。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+        } catch (Throwable ignored) {
+            try { toast("播放没打开，再点一次试试"); } catch (Throwable ignored2) {}
+        }
     }
     Bitmap placeholder(String title) { return placeholder(title, 2); }
     // state: 0 loading （加载中） 1 failed （点按重试） 2 no poster （无海报）.
@@ -5536,11 +5583,15 @@ public class MainActivity extends Activity {
                 String key = posterItem.posterUrl + "|360";
                 for (int d : new int[]{700, 1800, 3500})
                     bg.postDelayed(() -> {
-                        if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
-                            return;
-                        Bitmap b = memCache.get(posterItem.posterUrl + "|900");
-                        if (b == null) b = memCache.get(key);
-                        if (b != null) { posterViews.remove(bg); setBlurred(bg, b); }
+                        try {
+                            if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
+                                return;
+                            Bitmap b = memCache.get(posterItem.posterUrl + "|900");
+                            if (b == null) b = memCache.get(key);
+                            if (b != null && !b.isRecycled()) {
+                                posterViews.remove(bg); setBlurred(bg, b);
+                            }
+                        } catch (Throwable ignored) {}
                     }, d);
             }
         }
@@ -5590,10 +5641,14 @@ public class MainActivity extends Activity {
     }
     void setBlurred(ImageView iv, Bitmap bmp) {
         try {
+            if (bmp == null || bmp.isRecycled()) return;
             int w = Math.max(16, bmp.getWidth() / 28);
             int h = Math.max(16, bmp.getHeight() / 28);
             iv.setImageBitmap(Bitmap.createScaledBitmap(bmp, w, h, true));
-        } catch (Exception e) { iv.setImageBitmap(bmp); }
+        } catch (Throwable e) {
+            try { if (bmp != null && !bmp.isRecycled()) iv.setImageBitmap(bmp); }
+            catch (Throwable ignored) {}
+        }
     }
     // Play pill with progress fill + 收藏/喜欢/更多 capsule.
     // pct >= 0: purple fill to pct (continue); pct < 0: full accent fill.
@@ -5607,7 +5662,8 @@ public class MainActivity extends Activity {
         playBtn.setClipToOutline(true);
         playBtn.setOutlineProvider(new ViewOutlineProvider() {
             public void getOutline(View v, Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(R_PILL));
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
+                        Core.clampOutlineRadius(dp(26), v.getHeight()));
             }
         });
         playBtn.setFocusable(true); playBtn.setClickable(true);
@@ -5628,7 +5684,7 @@ public class MainActivity extends Activity {
         pt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         pt.setPadding(dp(10), 0, dp(10), 0);
         playBtn.addView(pt, new FrameLayout.LayoutParams(-1, -1));
-        playBtn.setOnClickListener(v -> play.run());
+        playBtn.setOnClickListener(v -> guardPlay("点播放", play));
         playBtn.setOnFocusChangeListener((v, f) -> playBtn.setBackground(
                 f ? focusBg(0xFF232B36, R_PILL)
                   : strokeBg(0xFF232B36, CARD_LINE, R_PILL)));
@@ -5647,11 +5703,11 @@ public class MainActivity extends Activity {
             fav.setTextColor(isFav(favItem) ? STAR : TXT);
         });
         cap.addView(fav, new LinearLayout.LayoutParams(0, -1, 1));
-        boolean liked = prefs.getBoolean("like_" + likeKey, false);
+        boolean liked = safeBool("like_" + likeKey, false);
         TextView like = tv(liked ? "♥" : "♡", 20, liked ? 0xFFFF5A76 : TXT);
         like.setGravity(Gravity.CENTER); like.setFocusable(true); like.setClickable(true);
         like.setOnClickListener(v -> {
-            boolean now = !prefs.getBoolean("like_" + likeKey, false);
+            boolean now = !safeBool("like_" + likeKey, false);
             prefs.edit().putBoolean("like_" + likeKey, now).apply();
             like.setText(now ? "♥" : "♡");
             like.setTextColor(now ? 0xFFFF5A76 : TXT);
@@ -5660,7 +5716,7 @@ public class MainActivity extends Activity {
         cap.addView(like, new LinearLayout.LayoutParams(0, -1, 1));
         TextView dots = tv("···", 20, TXT);
         dots.setGravity(Gravity.CENTER); dots.setFocusable(true); dots.setClickable(true);
-        dots.setOnClickListener(v -> more.run());
+        dots.setOnClickListener(v -> guardPlay("打开更多菜单", more));
         cap.addView(dots, new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(cap, capLp);
         return row;
@@ -5751,7 +5807,7 @@ public class MainActivity extends Activity {
         TextView right = tv(current ? "当前" : "›", current ? T_CAPTION : 20,
                 current ? ACC : FAINT);
         card.addView(right);
-        card.setOnClickListener(v -> click.run());
+        card.setOnClickListener(v -> guardPlay("点选集播放", click));
         return card;
     }
     void copyText(String label, String text) {
@@ -5793,8 +5849,8 @@ public class MainActivity extends Activity {
         List<Core.Item> grp = groupOf(it);
         boolean series = isSeriesGroup(grp);
         Core.Item playTarget = series ? seriesPlayTarget(grp) : it;
-        long pos = prefs.getLong("pos_" + md5(playTarget.videoUrl), 0);
-        long dur = prefs.getLong("dur_" + md5(playTarget.videoUrl), 0);
+        long pos = safeLong("pos_" + md5(playTarget.videoUrl), 0);
+        long dur = safeLong("dur_" + md5(playTarget.videoUrl), 0);
         boolean watched = isWatched(playTarget);
         List<Core.Item> epsAll = series ? distinctEpisodes(grp) : new ArrayList<>();
         java.util.TreeSet<Integer> seasonSet = new java.util.TreeSet<>();
@@ -6805,6 +6861,21 @@ public class MainActivity extends Activity {
         if (ok != null) ok.setTextColor(ACC);
     }
     void showPlayer(Core.Item it, long resumeMs) {
+        if (it == null || it.videoUrl == null || it.videoUrl.isEmpty()) {
+            showPlayError("点播放", new IllegalStateException("播放地址为空"));
+            return;
+        }
+        try { showPlayerInner(it, resumeMs); }
+        catch (Throwable t) {
+            // Never exit the app on a play click: tear the half-built
+            // player down and report on the page underneath.
+            try { stopVideo(); } catch (Throwable ignored) {}
+            inPlayer = false;
+            try { exitFullscreen(); } catch (Throwable ignored) {}
+            showPlayError("打开播放器", t);
+        }
+    }
+    void showPlayerInner(Core.Item it, long resumeMs) {
         if (Core.isIso(it.fileName)) { showIsoDialog(it, resumeMs); return; }
         clearNew(it);
         playing = it; inPlayer = true; fillMode = false;
@@ -8670,7 +8741,7 @@ public class MainActivity extends Activity {
         it.videoUrl = "online://" + s.key + "/" + vod.id; // fav/like key only
         // Last-played episode for this vod (line, episode, direct url).
         String lastKey = "online_last_" + md5(s.key + "|" + vod.id);
-        String[] last = prefs.getString(lastKey, "").split("\u0001", -1);
+        String[] last = safeString(lastKey, "").split("\u0001", -1);
         Online.Line lastLine = null; Online.Episode lastEp = null;
         if (last.length >= 2) {
             for (Online.Line l : lines) if (l.name.equals(last[0]))
@@ -8679,8 +8750,8 @@ public class MainActivity extends Activity {
         }
         long lastPos = 0, lastDur = 0;
         if (lastEp != null && last.length >= 3 && !last[2].isEmpty()) {
-            lastPos = prefs.getLong("pos_" + md5(last[2]), 0);
-            lastDur = prefs.getLong("dur_" + md5(last[2]), 0);
+            lastPos = safeLong("pos_" + md5(last[2]), 0);
+            lastDur = safeLong("dur_" + md5(last[2]), 0);
         }
         boolean continuing = lastEp != null && lastPos > 5000;
         int pct = Core.progressPercent(lastPos, lastDur);
@@ -8827,6 +8898,15 @@ public class MainActivity extends Activity {
     }
 
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        if (s == null || vod == null || line == null || ep == null
+                || ep.url == null || ep.url.isEmpty()) {
+            showPlayError("点播放", new IllegalStateException("在线播放地址为空"));
+            return;
+        }
+        try { playOnlineInner(s, vod, line, ep); }
+        catch (Throwable t) { showPlayError("打开在线播放", t); }
+    }
+    void playOnlineInner(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
         if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
             toast("正在向 py 源要播放地址…");
             int gen = ++onlineGen;
@@ -8991,6 +9071,15 @@ public class MainActivity extends Activity {
         wv.loadUrl(pageUrl, extra);
     }
     void playOnlineDirect(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        if (s == null || vod == null || line == null || ep == null
+                || ep.url == null || ep.url.isEmpty()) {
+            showPlayError("点播放", new IllegalStateException("在线播放地址为空"));
+            return;
+        }
+        try { playOnlineDirectInner(s, vod, line, ep); }
+        catch (Throwable t) { showPlayError("打开在线播放", t); }
+    }
+    void playOnlineDirectInner(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
         Core.Item it = new Core.Item();
         it.title = vod.name;
         it.videoUrl = ep.url;
@@ -9002,7 +9091,7 @@ public class MainActivity extends Activity {
         onlineReturn = () -> showOnlineDetail(s, vod);
         prefs.edit().putString("online_last_" + md5(s.key + "|" + vod.id),
                 line.name + "\u0001" + ep.name + "\u0001" + ep.url).apply();
-        long pos = prefs.getLong("pos_" + md5(ep.url), 0);
+        long pos = safeLong("pos_" + md5(ep.url), 0);
         if (ep.name.equals(onlineResumeEp) && onlineResumePos > pos)
             pos = onlineResumePos;
         onlineResumePos = 0; onlineResumeEp = "";

@@ -858,6 +858,9 @@ public class TestCore {
         check(Core.rangeIndexFor(999, 200, 10) == 19, "range index clamp");
         check(Core.hasScore("8.3") && !Core.hasScore("0.0")
                 && !Core.hasScore("") && !Core.hasScore(null), "hasScore");
+        check(Core.clampOutlineRadius(9999f, 52) == 26f, "outline radius clamp");
+        check(Core.clampOutlineRadius(10f, 52) == 10f, "outline radius keep");
+        check(Core.clampOutlineRadius(10f, 0) == 0f, "outline radius zero height");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }
