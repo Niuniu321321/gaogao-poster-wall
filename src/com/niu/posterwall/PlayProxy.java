@@ -36,6 +36,12 @@ public class PlayProxy {
     static volatile int lastStatus = 0;
     static volatile String lastHost = "";
     private static final ExecutorService POOL = Executors.newCachedThreadPool();
+    // Small segment cache: MediaPlayer re-requests segments on seek /
+    // buffering retry; serving from memory avoids re-hitting a slow CDN.
+    private static final java.util.LinkedHashMap<String, byte[]> SEG_CACHE =
+            new java.util.LinkedHashMap<>(16, 0.75f, true);
+    private static long segCacheBytes = 0;
+    private static final long SEG_CACHE_MAX = 64L * 1024 * 1024;
 
     /** Wrap an online play URL; returns proxy URL (or original on failure). */
     public static synchronized String wrap(String url, Map<String, String> hdrs) {
@@ -102,14 +108,25 @@ public class PlayProxy {
     }
 
     private static void fetch(String target, String range, OutputStream out) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(target).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
-        c.setInstanceFollowRedirects(true);
-        for (Map.Entry<String, String> e : headers.entrySet())
-            c.setRequestProperty(e.getKey(), e.getValue());
-        if (range != null) c.setRequestProperty("Range", range);
+        boolean playlistUrl = isPlaylist(target, null);
+        if (!playlistUrl && range == null) {
+            byte[] hit;
+            synchronized (SEG_CACHE) { hit = SEG_CACHE.get(target); }
+            if (hit != null) {
+                writeHead(out, 200, "video/mp2t", hit.length, null);
+                out.write(hit);
+                return;
+            }
+        }
+        HttpURLConnection c = open(target, playlistUrl ? null : range);
         int code = c.getResponseCode();
+        if ((code == 400 || code == 403) && range != null) {
+            // Some CDNs 400 on Range for playlists/segments; retry plain.
+            c.disconnect();
+            c = open(target, null);
+            code = c.getResponseCode();
+            range = null;
+        }
         lastStatus = code;
         lastHost = hostOf(target);
         String ctype = c.getContentType();
@@ -129,11 +146,40 @@ public class PlayProxy {
             return;
         }
         String cr = c.getHeaderField("Content-Range");
+        long len = c.getContentLengthLong();
+        boolean cacheable = range == null && code == 200 && len > 0 && len <= 8_000_000;
         writeHead(out, code, ctype == null ? "application/octet-stream" : ctype,
-                c.getContentLengthLong(), cr);
+                len, cr);
         byte[] buf = new byte[65536];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        ByteArrayOutputStream copy = cacheable ? new ByteArrayOutputStream() : null;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            if (copy != null) copy.write(buf, 0, n);
+        }
+        if (copy != null && copy.size() == len) {
+            synchronized (SEG_CACHE) {
+                byte[] old = SEG_CACHE.put(target, copy.toByteArray());
+                segCacheBytes += copy.size() - (old == null ? 0 : old.length);
+                while (segCacheBytes > SEG_CACHE_MAX && !SEG_CACHE.isEmpty()) {
+                    Map.Entry<String, byte[]> eldest =
+                            SEG_CACHE.entrySet().iterator().next();
+                    segCacheBytes -= eldest.getValue().length;
+                    SEG_CACHE.remove(eldest.getKey());
+                }
+            }
+        }
+    }
+
+    private static HttpURLConnection open(String target, String range) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(target).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        c.setInstanceFollowRedirects(true);
+        for (Map.Entry<String, String> e : headers.entrySet())
+            c.setRequestProperty(e.getKey(), e.getValue());
+        if (range != null) c.setRequestProperty("Range", range);
+        return c;
     }
 
     public static boolean isPlaylist(String url, String ctype) {

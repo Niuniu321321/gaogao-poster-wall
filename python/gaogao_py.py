@@ -10,6 +10,53 @@ import os
 import sys
 
 _cache = {}  # key -> (mtime, spider instance)
+_net_log = []  # last upstream request outcomes, for empty-list diag
+
+
+def _patch_requests():
+    """Record last request status/error (sources swallow exceptions and
+    return empty lists with no log), retry connection errors once, and
+    floor the connect timeout (some sources use 5s, too tight on
+    mobile networks)."""
+    try:
+        import requests
+    except Exception:
+        return
+    if getattr(requests.Session, "_gaogao_patched", False):
+        return
+    orig = requests.Session.request
+
+    def request(self, method, url, **kw):
+        t = kw.get("timeout")
+        if isinstance(t, (int, float)):
+            kw["timeout"] = max(float(t), 15.0)
+        elif isinstance(t, tuple) and t:
+            kw["timeout"] = (max(float(t[0]), 10.0),) + tuple(t[1:])
+        elif t is None:
+            kw["timeout"] = (10, 25)
+        last = None
+        for attempt in range(2):
+            try:
+                r = orig(self, method, url, **kw)
+                _net_log.append("%s %s -> %s" % (method, _host(url), r.status_code))
+                del _net_log[:-4]
+                return r
+            except Exception as e:
+                last = e
+                _net_log.append("%s %s -> %s" % (method, _host(url), type(e).__name__))
+                del _net_log[:-4]
+        raise last
+
+    requests.Session.request = request
+    requests.Session._gaogao_patched = True
+
+
+def _host(url):
+    try:
+        from urllib.parse import urlparse
+        return urlparse(str(url)).netloc or str(url)[:40]
+    except Exception:
+        return str(url)[:40]
 
 
 def _load(key, path, ext):
@@ -58,12 +105,15 @@ def _diag(action, captured):
     if not tail and lines:
         tail = lines[-1]
     tail = re.sub(r"[A-Za-z0-9._\-+/=]{24,}", "<…>", tail)[:160]
-    return action + " 返回 0 条" + ("；源日志：" + tail if tail else "")
+    net = "；最近请求：" + "，".join(_net_log[-2:]) if _net_log else ""
+    return action + " 返回 0 条" + ("；源日志：" + tail if tail else "") + net
 
 
 def call(key, path, ext, action, args_json):
     """Returns a JSON string. Raises on source errors (Java shows it)."""
     args = json.loads(args_json or "{}")
+    _patch_requests()
+    del _net_log[:]
     spider = _load(key, path, ext)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):

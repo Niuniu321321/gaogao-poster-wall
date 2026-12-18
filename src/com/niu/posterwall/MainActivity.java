@@ -137,6 +137,7 @@ public class MainActivity extends Activity {
     int onlinePage = 1, onlinePageCount = 1;
     List<Online.Cat> onlineCats = new ArrayList<>();
     Runnable onlineReturn; // back target while playing an online episode
+    int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
     int srcExpanded = -1; // which source card is expanded (-1 = all folded)
@@ -560,7 +561,9 @@ public class MainActivity extends Activity {
         if (w <= 0 || h <= 0) return;
         boolean swap = rotateDeg % 180 != 0;
         boolean want = swap ? w > h : h > w;
-        if (orient.auto(want, System.currentTimeMillis())) applyOrient();
+        if (orient.auto(want, System.currentTimeMillis())) applyOrient(true);
+        else if (actualPortrait() != orient.portrait && !orient.manualScreen)
+            applyOrient(true);
     }
     // Grip follower: turning the phone back the other way returns the
     // screen too (armed + sustained logic lives in OrientMachine).
@@ -569,6 +572,12 @@ public class MainActivity extends Activity {
             orientListener = new OrientationEventListener(this) {
                 @Override public void onOrientationChanged(int angle) {
                     if (!inPlayer) return;
+                    // Online playback: video aspect owns orientation
+                    // until the user taps the toggle; grip must not
+                    // flip a landscape film back to cropped portrait.
+                    if (playing != null && playing.srcId != null
+                            && playing.srcId.startsWith("online")
+                            && !orient.manualScreen) return;
                     Boolean follow = orient.onPhysical(
                             Core.physicalPortrait(angle), actualPortrait(),
                             System.currentTimeMillis());
@@ -6270,19 +6279,19 @@ public class MainActivity extends Activity {
             lp.setMargins(dp(24), Math.max(dp(120), topMargin), dp(24), 0);
             return lp;
         }
-        // Right of the disc, vertically centred on the disc's centre
-        // line (card is ~120dp tall without the retry button).
+        // Below the centred disc, clear of the bottom controls/subtitle.
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2,
                 Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        int topMargin = Math.max(dp(92), discCenterY() - dp(60));
-        lp.setMargins(dp(120), topMargin, dp(24), 0);
+        int topMargin = discCenterY() + discSizePx() / 2 + dp(16);
+        topMargin = Math.min(topMargin, dm.heightPixels - dp(190));
+        lp.setMargins(dp(24), Math.max(dp(84), topMargin), dp(24), 0);
         return lp;
     }
     // Disc diameter: ~42% of the short screen side, capped, never huge.
     int discSizePx() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
-        return Math.max(dp(110), Math.min(dp(160), (int) (shortSide * 0.42f)));
+        return Math.max(dp(84), Math.min(dp(118), (int) (shortSide * 0.30f)));
     }
     // Disc sits left-of-centre in landscape, centred in portrait,
     // vertically centred (slightly low) between title and controls.
@@ -6290,12 +6299,10 @@ public class MainActivity extends Activity {
         boolean portrait = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_PORTRAIT;
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
-                portrait ? Gravity.CENTER_HORIZONTAL | Gravity.TOP
-                        : Gravity.LEFT | Gravity.TOP);
-        int topMargin = Math.max(dp(portrait ? 104 : 92),
+                Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        int topMargin = Math.max(dp(portrait ? 104 : 84),
                 discCenterY() - discSizePx() / 2);
-        if (portrait) lp.setMargins(0, topMargin, 0, 0);
-        else lp.setMargins(dp(36), topMargin, 0, 0);
+        lp.setMargins(0, topMargin, 0, 0);
         return lp;
     }
     Bitmap plainDisc() {
@@ -6952,7 +6959,7 @@ public class MainActivity extends Activity {
         });
         fillTopBtn.setOnClickListener(v -> fillBtn.performClick());
 
-        bBack.setOnClickListener(v -> { savePos(); showDetail(it); });
+        bBack.setOnClickListener(v -> handlePlayerBack());
         playBtn.setOnClickListener(v -> togglePlay());
         speedBtn.setOnClickListener(v -> {
             speedIdx = (speedIdx + 1) % Core.SPEEDS.length;
@@ -7339,18 +7346,21 @@ public class MainActivity extends Activity {
             player.setOnErrorListener((mp, what, extra) -> {
                 playerReady = false;
                 stopLoading();
-                if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+                if (discCol != null) discCol.setVisibility(View.GONE);
+                if (loadingBox != null) {
+                    loadingBox.setVisibility(View.VISIBLE);
+                    loadingBox.setLayoutParams(loadingLayoutParams());
+                }
                 if (loadSpin != null) loadSpin.setVisibility(View.GONE);
-                if (loadTv != null) loadTv.setText("播放失败，点重试再试一次");
-                if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
-                if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
-                hint.setVisibility(View.GONE);
                 boolean online = it.srcId != null && it.srcId.startsWith("online");
-                errTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
+                if (loadTv != null) loadTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
                         + (online ? "来源：" + it.srcName + " · " + it.fileName
                                 : "文件：" + it.fileName)
                         + "\n" + (online ? onlineErrHint(extra) : errHint(extra)));
-                errTv.setVisibility(View.VISIBLE);
+                if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+                if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+                hint.setVisibility(View.GONE);
+                errTv.setVisibility(View.GONE);
                 updatePlayUi();
                 setControlsVisible(true);
                 return true;
@@ -7369,15 +7379,15 @@ public class MainActivity extends Activity {
             player.prepareAsync();
         } catch (Exception e) {
             stopLoading();
+            if (discCol != null) discCol.setVisibility(View.GONE);
             if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
             if (loadSpin != null) loadSpin.setVisibility(View.GONE);
-            if (loadTv != null) loadTv.setText("播放失败，点重试再试一次");
+            String hint2 = Core.netHint(e.getMessage());
+            if (loadTv != null) loadTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
+                    + (hint2 != null ? hint2 : e.getMessage()));
             if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
             if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
-            String hint2 = Core.netHint(e.getMessage());
-            errTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
-                    + (hint2 != null ? hint2 : e.getMessage()));
-            errTv.setVisibility(View.VISIBLE);
+            errTv.setVisibility(View.GONE);
             hint.setVisibility(View.GONE);
         }
     }
@@ -7485,6 +7495,14 @@ public class MainActivity extends Activity {
         if (inPlayer) exitFullscreen();
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
+    void handlePlayerBack() {
+        if (onlineReturn != null) {
+            Runnable r = onlineReturn; onlineReturn = null;
+            stopVideo(); r.run(); return;
+        }
+        savePos();
+        if (playing != null) showDetail(playing);
+    }
     @Override public void onBackPressed() {
         if (splashActive) { finishSplash(); return; }
         if (panelView != null && panelView.getVisibility() == View.VISIBLE) {
@@ -7492,13 +7510,12 @@ public class MainActivity extends Activity {
             if (playBtn != null) playBtn.requestFocus();
             return;
         }
-        if (surfaceView != null && playing != null && onlineReturn != null) {
-            Runnable r = onlineReturn; onlineReturn = null;
-            stopVideo(); r.run(); return;
+        if (inPlayer && surfaceView != null && playing != null) {
+            handlePlayerBack(); return;
         }
-        if (surfaceView != null && playing != null) { savePos(); showDetail(playing); }
-        else if (curTab == 4 && onlineSite != null) { onlineSite = null; showOnline(); }
-        else super.onBackPressed();
+        if (curTab == 4 && onlineState == 2) { showOnlineSite(null); return; }
+        if (curTab == 4 && onlineState == 1) { showOnline(); return; }
+        super.onBackPressed();
     }
     // ---- Remote keys (v0.4.17) ----
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
@@ -7681,6 +7698,7 @@ public class MainActivity extends Activity {
     }
     void showOnline() {
         stopVideo();
+        onlineState = 0;
         onlineSite = null;
         LinearLayout root = col();
         root.addView(sectionTitle("◎ 在线源"));
@@ -7943,6 +7961,7 @@ public class MainActivity extends Activity {
     }
 
     void showOnlineSite(Online.Page pg) {
+        onlineState = 1;
         Online.Site s = onlineSite;
         if (s == null) { showOnline(); return; }
         LinearLayout root = col();
@@ -8114,6 +8133,7 @@ public class MainActivity extends Activity {
     }
 
     void showOnlineDetail(Online.Site s, Online.Vod vod) {
+        onlineState = 2;
         stopVideo();
         LinearLayout root = col();
         Button back = btn("‹ 返回列表");
