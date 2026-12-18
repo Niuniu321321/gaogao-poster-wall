@@ -39,7 +39,7 @@
 ```bash
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_SDK_ROOT=/path/to/android-sdk
-./build.sh            # 产物 ./gaogao-poster-wall-v0.4.18.apk，可用 OUT= 指定路径
+./build.sh            # 产物 ./gaogao-poster-wall-v0.5.0.apk，可用 OUT= 指定路径
 ```
 
 签名用脚本同目录的 `debug.keystore`，不存在时自动生成一个 debug 签名。
@@ -60,3 +60,16 @@ java -cp /tmp/pwtest TestCore
   部分字幕可能播不了，可用外部播放器兜底
 - 无在线刮削；没有本地海报/.nfo 的影片显示占位
 - 个人手搓项目，未声明开源许可证，仅供个人学习参考
+
+## 在线源（v0.5.0 第一期）
+
+底部「在线」入口。应用不内置任何片源配置，所有地址由用户自己填写：
+
+- **TVBox 配置**：填配置 URL 后解析 sites 列表。type=1（MacCMS JSON 采集接口）
+  与 type=0（MacCMS XML 采集接口）可直接用：分类 / 列表 / 搜索 / 详情 / 选集，
+  m3u8/mp4 直链用内置播放器播放（带 User-Agent/Referer）。加密或压缩的配置暂不支持。
+- **猫源（CatPaw JS）/ py 源 / jar 蜘蛛**：本应用是纯 Java 原生应用，没有
+  JS/Python/dex 蜘蛛运行时，**本地不能直接运行** type=3 源。需接用户自有的
+  CatPawOpen / drpy-node 类 HTTP 服务：在「猫源 / py源服务」填服务地址，
+  应用按常见约定尝试 `/config`、`/sites` 列源（未真机实测，接口以你的服务为准）。
+- 本地 115/WebDAV 海报墙不受影响。

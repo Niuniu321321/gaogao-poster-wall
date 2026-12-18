@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.4.18";
+    static final String APP_VERSION = "0.5.0";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -129,6 +129,14 @@ public class MainActivity extends Activity {
     Core.ReleaseInfo pendingRelease = null;
     TextView updateStatusTv;
     int curTab = 0;
+    // Online sources (v0.5.0): TVBox type0/1 + user service entry points.
+    List<Online.Site> onlineSites = new ArrayList<>();
+    Online.Site onlineSite;
+    String onlineCatId = "", onlineKeyword = "";
+    int onlinePage = 1, onlinePageCount = 1;
+    List<Online.Cat> onlineCats = new ArrayList<>();
+    Runnable onlineReturn; // back target while playing an online episode
+    int onlineGen = 0;
     int srcExpanded = -1; // which source card is expanded (-1 = all folded)
     Map<String, String> srcTestMsg = new HashMap<>();
     Map<String, Integer> srcTestColor = new HashMap<>();
@@ -833,8 +841,8 @@ public class MainActivity extends Activity {
     // Bottom tab bar: 首页 / 收藏 / 片源 / 设置
     View bottomNav(int active) {
         curTab = active;
-        String[] icons = {"⌂", "★", "▦", "⚙"};
-        String[] names = {"首页", "收藏", "片源", "设置"};
+        String[] icons = {"⌂", "★", "▦", "⚙", "◎"};
+        String[] names = {"首页", "收藏", "片源", "设置", "在线"};
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(NAV_BG);
@@ -845,7 +853,7 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setBackgroundColor(NAV_BG);
         bar.setPadding(dp(8), dp(6), dp(8), dp(8) + navBarH());
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
             tab.setGravity(Gravity.CENTER);
@@ -862,7 +870,8 @@ public class MainActivity extends Activity {
                 if (idx == 0) { curCategory = "全部"; showHome(0); }
                 else if (idx == 1) { curCategory = "收藏"; showHome(1); }
                 else if (idx == 2) showSettings();
-                else showSettingsPage();
+                else if (idx == 3) showSettingsPage();
+                else showOnline();
             });
             LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, -2, 1);
             tabLp.setMargins(dp(3), 0, dp(3), 0);
@@ -3495,6 +3504,7 @@ public class MainActivity extends Activity {
     // Auth for an item = its own source's credentials (by id, then name,
     // then first source, then the legacy single setting).
     String authFor(Core.Item it) {
+        if (it.srcId != null && it.srcId.startsWith("online")) return null;
         List<Source> list = loadSources();
         for (Source s : list) if (!it.srcId.isEmpty() && s.id.equals(it.srcId)) return authOf(s);
         for (Source s : list) if (!it.srcName.isEmpty() && s.name.equals(it.srcName)) return authOf(s);
@@ -7264,7 +7274,16 @@ public class MainActivity extends Activity {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
             // CD2 WebDAV 匿名关：必须带 Authorization 头，拼 URL 里的账号密码播放器不认。
             Map<String, String> headers = new HashMap<>();
-            headers.put("Authorization", authFor(it));
+            String playAuth = authFor(it);
+            if (playAuth != null) headers.put("Authorization", playAuth);
+            if (it.srcId != null && it.srcId.startsWith("online")) {
+                headers.put("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                try {
+                    java.net.URL pu = new java.net.URL(it.videoUrl);
+                    headers.put("Referer", pu.getProtocol() + "://" + pu.getHost() + "/");
+                } catch (Exception ignored) {}
+            }
             player.setDataSource(this, Uri.parse(it.videoUrl), headers);
             player.setOnPreparedListener(mp -> {
                 playerReady = true;
@@ -7445,7 +7464,12 @@ public class MainActivity extends Activity {
             if (playBtn != null) playBtn.requestFocus();
             return;
         }
+        if (surfaceView != null && playing != null && onlineReturn != null) {
+            Runnable r = onlineReturn; onlineReturn = null;
+            stopVideo(); r.run(); return;
+        }
         if (surfaceView != null && playing != null) { savePos(); showDetail(playing); }
+        else if (curTab == 4 && onlineSite != null) { onlineSite = null; showOnline(); }
         else super.onBackPressed();
     }
     // ---- Remote keys (v0.4.17) ----
@@ -7607,5 +7631,427 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) { items = new ArrayList<>(); }
     }
+    // ---------- Online sources (v0.5.0) ----------
+    // TVBox type0(XML)/type1(JSON) collection APIs run natively.
+    // CatPaw JS / py / jar spiders (type3) have no local runtime here;
+    // they go through a user-run CatPawOpen / drpy-node style service.
+    // Nothing is built in: all addresses are typed in by the user.
+    String httpGetText(String url) throws Exception {
+        HttpURLConnection c = conn(url, "GET", null);
+        c.setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+        int code = c.getResponseCode();
+        if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+        return readAll(c.getInputStream(), 8_000_000);
+    }
+    ScrollView onlineScroll(LinearLayout root) {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.setOnScrollChangeListener((v, x, y, ox, oy) -> scheduleRefill(200));
+        sv.addView(root);
+        return sv;
+    }
+    void showOnline() {
+        stopVideo();
+        onlineSite = null;
+        LinearLayout root = col();
+        root.addView(sectionTitle("◎ 在线源"));
+        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源可直接用；猫源(JS)、py 源、jar 蜘蛛"
+                + "本地跑不了，需接你自有的 CatPawOpen / drpy-node 服务。地址都由你自己填，"
+                + "应用不内置任何片源。", T_SMALL, SUB);
+        tip.setPadding(dp(2), dp(2), dp(2), dp(8));
+        root.addView(tip);
+
+        LinearLayout box = cardBox();
+        box.addView(sectionTitle("TVBox 配置"));
+        EditText cfgField = field("配置 URL（http…/xxx.json）",
+                prefs.getString("online_tvbox_url", ""), false);
+        box.addView(cfgField);
+        Button load = btnPrimary("加载配置");
+        load.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        TextView cfgStatus = tv(onlineSites.isEmpty() ? "" :
+                "已加载 " + onlineSites.size() + " 个源", T_SMALL, SUB);
+        load.setOnClickListener(v -> {
+            String url = cfgField.getText().toString().trim();
+            if (!url.startsWith("http")) { toast("先填配置 URL"); return; }
+            prefs.edit().putString("online_tvbox_url", url).apply();
+            cfgStatus.setText("正在加载配置…");
+            int gen = ++onlineGen;
+            pool.execute(() -> {
+                try {
+                    String json = httpGetText(url);
+                    List<Online.Site> sites = Online.parseTvBoxConfig(json);
+                    ui.post(() -> {
+                        if (gen != onlineGen) return;
+                        onlineSites = sites;
+                        if (sites.isEmpty()) cfgStatus.setText("没解析出源：配置可能不是明文 JSON"
+                                + "（加密/压缩配置暂不支持）");
+                        else showOnline();
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> { if (gen == onlineGen)
+                        cfgStatus.setText("加载失败：" + e.getMessage()); });
+                }
+            });
+        });
+        box.addView(load);
+        box.addView(cfgStatus);
+        root.addView(box);
+
+        if (!onlineSites.isEmpty()) {
+            root.addView(sectionTitle("源列表（" + onlineSites.size() + "）"));
+            for (Online.Site s : onlineSites) {
+                Button b = btn((s.supported() ? "" : "🔒 ") + s.name + " · " + s.kindLabel());
+                b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+                b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                b.setPadding(dp(14), dp(4), dp(14), dp(4));
+                if (s.supported()) {
+                    b.setOnClickListener(v -> {
+                        onlineSite = s; onlineCatId = ""; onlineKeyword = "";
+                        onlinePage = 1; onlineCats = new ArrayList<>();
+                        showOnlineSite(null);
+                        fetchOnlineList();
+                    });
+                } else {
+                    b.setOnClickListener(v -> toast("「" + s.name + "」是" + s.kindLabel()
+                            + "，本地无运行时；把猫/py 服务地址填到下面，"
+                            + "或换 JSON/XML 源"));
+                }
+                root.addView(b);
+            }
+        }
+
+        LinearLayout svc = cardBox();
+        svc.addView(sectionTitle("猫源 / py源服务"));
+        TextView svcTip = tv("填你自有服务地址（如手机 drpy-node http://127.0.0.1:5757 "
+                + "或 CatPawOpen 服务）。接口按常见约定尝试：/config、/sites 列源；"
+                + "未真机实测，连不上会把试过的地址报出来。", T_SMALL, SUB);
+        svc.addView(svcTip);
+        EditText svcField = field("服务地址（http://IP:端口）",
+                prefs.getString("online_svc_url", ""), false);
+        svc.addView(svcField);
+        Button probe = btnPrimary("连接服务");
+        probe.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        TextView svcStatus = tv("", T_SMALL, SUB);
+        probe.setOnClickListener(v -> {
+            String base = svcField.getText().toString().trim();
+            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            if (!base.startsWith("http")) { toast("先填服务地址"); return; }
+            prefs.edit().putString("online_svc_url", base).apply();
+            svcStatus.setText("正在连接…");
+            String b2 = base;
+            pool.execute(() -> {
+                String[] paths = {"/config", "/sites", "/"};
+                StringBuilder tried = new StringBuilder();
+                for (String path : paths) {
+                    try {
+                        String body = httpGetText(b2 + path);
+                        List<Online.Site> sites = Online.parseTvBoxConfig(body);
+                        String head = body.length() > 120
+                                ? body.substring(0, 120) + "…" : body;
+                        ui.post(() -> {
+                            if (!sites.isEmpty()) {
+                                onlineSites = sites;
+                                toast("服务返回 " + sites.size() + " 个源");
+                                showOnline();
+                            } else svcStatus.setText("服务通了（" + path + "），但返回不是"
+                                    + "TVBox 配置格式，无法列源。返回开头：" + head);
+                        });
+                        return;
+                    } catch (Exception e) {
+                        tried.append(path).append("→").append(e.getMessage()).append("；");
+                    }
+                }
+                ui.post(() -> svcStatus.setText("连不上：" + tried
+                        + "确认服务在跑、手机/盒子与服务同网"));
+            });
+        });
+        svc.addView(probe);
+        svc.addView(svcStatus);
+        root.addView(svc);
+        setContentView(withNav(onlineScroll(root), 4));
+    }
+
+    void fetchOnlineList() {
+        Online.Site s = onlineSite;
+        if (s == null) return;
+        int gen = ++onlineGen;
+        String url = onlineKeyword.isEmpty()
+                ? Online.listUrl(s, onlineCatId, onlinePage)
+                : Online.searchUrl(s, onlineKeyword, onlinePage);
+        pool.execute(() -> {
+            try {
+                String body = httpGetText(url);
+                Online.Page pg = s.type == 1
+                        ? Online.parseMacJson(body) : Online.parseMacXml(body);
+                ui.post(() -> {
+                    if (gen != onlineGen || onlineSite != s) return;
+                    if (!pg.cats.isEmpty()) onlineCats = pg.cats;
+                    onlinePageCount = Math.max(1, pg.pageCount);
+                    showOnlineSite(pg);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (gen != onlineGen || onlineSite != s) return;
+                    toast("加载失败：" + e.getMessage());
+                    showOnlineSite(new Online.Page());
+                });
+            }
+        });
+    }
+
+    void showOnlineSite(Online.Page pg) {
+        Online.Site s = onlineSite;
+        if (s == null) { showOnline(); return; }
+        LinearLayout root = col();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = btn("‹ 源列表");
+        back.setOnClickListener(v -> showOnline());
+        head.addView(back);
+        TextView title = tv(s.name, T_SECTION, TXT);
+        title.getPaint().setFakeBoldText(true);
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(head);
+
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText kw = field("搜索片名", onlineKeyword, false);
+        searchRow.addView(kw, new LinearLayout.LayoutParams(0, dp(FIELD_H), 1));
+        Button go = btnPrimary("搜索");
+        go.setOnClickListener(v -> {
+            onlineKeyword = kw.getText().toString().trim();
+            onlinePage = 1;
+            showOnlineSite(null);
+            fetchOnlineList();
+        });
+        searchRow.addView(go);
+        root.addView(searchRow);
+
+        if (!onlineCats.isEmpty()) {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout chips = new LinearLayout(this);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            chips.setPadding(0, dp(6), 0, dp(6));
+            TextView all = chip("全部", onlineCatId.isEmpty() && onlineKeyword.isEmpty());
+            all.setFocusable(true);
+            all.setOnClickListener(v -> {
+                onlineCatId = ""; onlineKeyword = ""; onlinePage = 1;
+                showOnlineSite(null); fetchOnlineList();
+            });
+            chips.addView(all);
+            for (Online.Cat c : onlineCats) {
+                TextView ch = chip(c.name, c.id.equals(onlineCatId));
+                ch.setFocusable(true);
+                ch.setOnClickListener(v -> {
+                    onlineCatId = c.id; onlineKeyword = ""; onlinePage = 1;
+                    showOnlineSite(null); fetchOnlineList();
+                });
+                chips.addView(ch);
+            }
+            hsv.addView(chips);
+            root.addView(hsv);
+        }
+
+        if (pg == null) {
+            TextView loading = tv("正在加载…", T_BODY, SUB);
+            loading.setGravity(Gravity.CENTER);
+            loading.setPadding(0, dp(40), 0, dp(40));
+            root.addView(loading);
+        } else if (pg.vods.isEmpty()) {
+            TextView empty = tv("这里没有片子（或源返回为空）", T_BODY, SUB);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(40), 0, dp(40));
+            root.addView(empty);
+        } else {
+            int cols = isTv() ? 6 : 3;
+            for (int i = 0; i < pg.vods.size(); i += cols) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = i; j < Math.min(i + cols, pg.vods.size()); j++) {
+                    Online.Vod vod = pg.vods.get(j);
+                    View card = onlineCard(s, vod);
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(0, -2, 1);
+                    lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                    row.addView(card, lp);
+                }
+                for (int j = pg.vods.size() - i; j < cols; j++)
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1));
+                root.addView(row);
+            }
+            LinearLayout pager = new LinearLayout(this);
+            pager.setOrientation(LinearLayout.HORIZONTAL);
+            pager.setGravity(Gravity.CENTER);
+            Button prev = btn("‹ 上一页");
+            prev.setEnabled(onlinePage > 1);
+            prev.setOnClickListener(v -> {
+                onlinePage--; showOnlineSite(null); fetchOnlineList();
+            });
+            TextView pageTv = tv("第 " + onlinePage + " / " + onlinePageCount + " 页",
+                    T_BODY, SUB);
+            pageTv.setPadding(dp(12), 0, dp(12), 0);
+            Button next = btn("下一页 ›");
+            next.setEnabled(onlinePage < onlinePageCount);
+            next.setOnClickListener(v -> {
+                onlinePage++; showOnlineSite(null); fetchOnlineList();
+            });
+            pager.addView(prev); pager.addView(pageTv); pager.addView(next);
+            root.addView(pager);
+        }
+        setContentView(withNav(onlineScroll(root), 4));
+    }
+
+    View onlineCard(Online.Site s, Online.Vod vod) {
+        Core.Item it = new Core.Item();
+        it.title = vod.name;
+        it.posterUrl = vod.pic;
+        it.year = vod.year;
+        it.category = vod.typeName.isEmpty() ? s.name : vod.typeName;
+        it.srcId = "online:" + s.key;
+        it.srcName = s.name;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(strokeStateBg(CARD, CARD2, CARD_LINE, R_CARD));
+        card.setElevation(dp(2));
+        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+        card.setFocusable(true);
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setBackgroundColor(CARD2);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 210 : 150)));
+        roundClip(iv, R_POSTER);
+        loadPoster(it, iv);
+        card.addView(iv);
+        TextView tt = tv(vod.name, T_SMALL, TXT);
+        tt.setMaxLines(1);
+        tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tt.setPadding(0, dp(4), 0, 0);
+        card.addView(tt);
+        String sub = (vod.year.isEmpty() ? "" : vod.year + " · ")
+                + (vod.remarks.isEmpty() ? vod.typeName : vod.remarks);
+        TextView subTv = tv(sub, T_CAPTION, SUB);
+        subTv.setMaxLines(1);
+        subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(subTv);
+        card.setOnClickListener(v -> fetchOnlineDetail(s, vod));
+        return card;
+    }
+
+    void fetchOnlineDetail(Online.Site s, Online.Vod vod) {
+        if (!vod.playUrl.isEmpty()) { showOnlineDetail(s, vod); return; }
+        toast("正在加载详情…");
+        int gen = ++onlineGen;
+        pool.execute(() -> {
+            try {
+                String body = httpGetText(Online.detailUrl(s, vod.id));
+                Online.Page pg = s.type == 1
+                        ? Online.parseMacJson(body) : Online.parseMacXml(body);
+                ui.post(() -> {
+                    if (gen != onlineGen) return;
+                    if (pg.vods.isEmpty()) { toast("详情为空"); return; }
+                    Online.Vod full = pg.vods.get(0);
+                    if (full.pic.isEmpty()) full.pic = vod.pic;
+                    showOnlineDetail(s, full);
+                });
+            } catch (Exception e) {
+                ui.post(() -> { if (gen == onlineGen)
+                    toast("详情加载失败：" + e.getMessage()); });
+            }
+        });
+    }
+
+    void showOnlineDetail(Online.Site s, Online.Vod vod) {
+        stopVideo();
+        LinearLayout root = col();
+        Button back = btn("‹ 返回列表");
+        back.setOnClickListener(v -> showOnlineSite(null));
+        LinearLayout backRow = new LinearLayout(this);
+        backRow.addView(back);
+        root.addView(backRow);
+        Core.Item it = new Core.Item();
+        it.title = vod.name; it.posterUrl = vod.pic; it.year = vod.year;
+        it.category = vod.typeName; it.srcId = "online:" + s.key; it.srcName = s.name;
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+        int w = Math.min(dp(560),
+                getResources().getDisplayMetrics().widthPixels - dp(padDp() * 2));
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                w, Core.detailPosterHeight(w, 0, 0));
+        ivLp.gravity = Gravity.CENTER_HORIZONTAL;
+        ivLp.setMargins(0, dp(8), 0, dp(4));
+        iv.setLayoutParams(ivLp);
+        roundClip(iv, R_CARD);
+        loadPoster(it, iv, 900, false, w);
+        root.addView(iv);
+        TextView t = tv(vod.name, T_TITLE, TXT);
+        t.getPaint().setFakeBoldText(true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(8), dp(10), dp(8), dp(6));
+        root.addView(t);
+        StringBuilder meta = new StringBuilder();
+        if (!vod.year.isEmpty()) meta.append(vod.year);
+        if (!vod.typeName.isEmpty()) meta.append(meta.length() > 0 ? " · " : "").append(vod.typeName);
+        if (!vod.remarks.isEmpty()) meta.append(meta.length() > 0 ? " · " : "").append(vod.remarks);
+        if (!vod.actor.isEmpty()) meta.append("\n演员：").append(vod.actor);
+        if (!vod.director.isEmpty()) meta.append("\n导演：").append(vod.director);
+        TextView metaTv = tv(meta.toString(), T_BODY, SUB);
+        metaTv.setGravity(Gravity.CENTER);
+        root.addView(metaTv);
+        if (!vod.content.isEmpty()) {
+            TextView plot = tv(vod.content, T_BODY, TXT);
+            plot.setPadding(dp(4), dp(12), dp(4), dp(4));
+            plot.setLineSpacing(dp(3), 1.15f);
+            root.addView(plot);
+        }
+        List<Online.Line> lines = Online.parsePlayLines(vod.playFrom, vod.playUrl);
+        if (lines.isEmpty()) {
+            TextView none = tv("这个源没给出播放地址", T_BODY, SUB);
+            none.setGravity(Gravity.CENTER);
+            none.setPadding(0, dp(24), 0, dp(24));
+            root.addView(none);
+        }
+        for (Online.Line line : lines) {
+            root.addView(sectionTitle(line.name + "（" + line.episodes.size() + " 集）"));
+            int cols = isTv() ? 8 : 4;
+            for (int i = 0; i < line.episodes.size(); i += cols) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = i; j < Math.min(i + cols, line.episodes.size()); j++) {
+                    Online.Episode ep = line.episodes.get(j);
+                    Button b = btn(ep.name);
+                    b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
+                    b.setOnClickListener(v -> playOnline(s, vod, line, ep));
+                    row.addView(b);
+                }
+                for (int j = line.episodes.size() - i; j < cols; j++)
+                    row.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1));
+                root.addView(row);
+            }
+        }
+        setContentView(withNav(onlineScroll(root), 4));
+    }
+
+    void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        if (!Online.isDirectPlayable(ep.url)) {
+            toast("这个地址不是直链（需解析），暂播不了：" + ep.url);
+            return;
+        }
+        Core.Item it = new Core.Item();
+        it.title = vod.name;
+        it.videoUrl = ep.url;
+        it.posterUrl = vod.pic;
+        it.fileName = ep.name;
+        it.category = line.name;
+        it.srcId = "online:" + s.key;
+        it.srcName = s.name;
+        onlineReturn = () -> showOnlineDetail(s, vod);
+        long pos = prefs.getLong("pos_" + md5(ep.url), 0);
+        showPlayer(it, pos > 5000 ? pos : 0);
+    }
+
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 }

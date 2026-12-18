@@ -1,0 +1,376 @@
+package com.niu.posterwall;
+
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Online sources, phase 1 (pure Java, desktop-testable).
+ *
+ * Supported for real: TVBox config "sites" of type 0 (MacCMS XML API)
+ * and type 1 (MacCMS JSON API). Those are plain HTTP collection APIs:
+ * categories / list / search / detail / play urls.
+ *
+ * NOT supported locally: type 3 sites (jar spiders, CatPaw JS, py
+ * crawlers). This app has no JS/Python/dex spider runtime, so those
+ * only work through a user-run service (CatPawOpen / drpy-node style
+ * HTTP service). Nothing is built in: every config / service address
+ * is typed in by the user.
+ */
+public class Online {
+
+    // ---------- tiny JSON parser (objects/arrays/strings/numbers) ----------
+    public static Object parseJson(String s) {
+        if (s == null) return null;
+        int[] p = {0};
+        Object v = readValue(s, p);
+        return v;
+    }
+    static void skipWs(String s, int[] p) {
+        while (p[0] < s.length()) {
+            char c = s.charAt(p[0]);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') p[0]++;
+            else if (c == '/' && p[0] + 1 < s.length() && s.charAt(p[0] + 1) == '/') {
+                while (p[0] < s.length() && s.charAt(p[0]) != '\n') p[0]++;
+            } else break;
+        }
+    }
+    static Object readValue(String s, int[] p) {
+        skipWs(s, p);
+        if (p[0] >= s.length()) return null;
+        char c = s.charAt(p[0]);
+        if (c == '{') {
+            p[0]++;
+            Map<String, Object> m = new LinkedHashMap<>();
+            skipWs(s, p);
+            if (p[0] < s.length() && s.charAt(p[0]) == '}') { p[0]++; return m; }
+            while (p[0] < s.length()) {
+                skipWs(s, p);
+                String k = readString(s, p);
+                skipWs(s, p);
+                if (p[0] < s.length() && s.charAt(p[0]) == ':') p[0]++;
+                Object v = readValue(s, p);
+                if (k != null) m.put(k, v);
+                skipWs(s, p);
+                if (p[0] < s.length() && s.charAt(p[0]) == ',') { p[0]++; continue; }
+                if (p[0] < s.length() && s.charAt(p[0]) == '}') p[0]++;
+                break;
+            }
+            return m;
+        }
+        if (c == '[') {
+            p[0]++;
+            List<Object> l = new ArrayList<>();
+            skipWs(s, p);
+            if (p[0] < s.length() && s.charAt(p[0]) == ']') { p[0]++; return l; }
+            while (p[0] < s.length()) {
+                l.add(readValue(s, p));
+                skipWs(s, p);
+                if (p[0] < s.length() && s.charAt(p[0]) == ',') { p[0]++; continue; }
+                if (p[0] < s.length() && s.charAt(p[0]) == ']') p[0]++;
+                break;
+            }
+            return l;
+        }
+        if (c == '"') return readString(s, p);
+        int start = p[0];
+        while (p[0] < s.length() && ",}] \t\n\r".indexOf(s.charAt(p[0])) < 0) p[0]++;
+        String tok = s.substring(start, p[0]);
+        if (tok.equals("true")) return Boolean.TRUE;
+        if (tok.equals("false")) return Boolean.FALSE;
+        if (tok.equals("null") || tok.isEmpty()) return null;
+        try { return Double.parseDouble(tok); } catch (Exception e) { return tok; }
+    }
+    static String readString(String s, int[] p) {
+        skipWs(s, p);
+        if (p[0] >= s.length() || s.charAt(p[0]) != '"') return null;
+        p[0]++;
+        StringBuilder sb = new StringBuilder();
+        while (p[0] < s.length()) {
+            char c = s.charAt(p[0]++);
+            if (c == '"') break;
+            if (c == '\\' && p[0] < s.length()) {
+                char e = s.charAt(p[0]++);
+                switch (e) {
+                    case 'n': sb.append('\n'); break;
+                    case 't': sb.append('\t'); break;
+                    case 'r': sb.append('\r'); break;
+                    case 'b': sb.append('\b'); break;
+                    case 'f': sb.append('\f'); break;
+                    case 'u':
+                        if (p[0] + 4 <= s.length()) {
+                            try {
+                                sb.append((char) Integer.parseInt(
+                                        s.substring(p[0], p[0] + 4), 16));
+                            } catch (Exception ignored) {}
+                            p[0] += 4;
+                        }
+                        break;
+                    default: sb.append(e);
+                }
+            } else sb.append(c);
+        }
+        return sb.toString();
+    }
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> asMap(Object o) {
+        return o instanceof Map ? (Map<String, Object>) o : null;
+    }
+    @SuppressWarnings("unchecked")
+    static List<Object> asList(Object o) {
+        return o instanceof List ? (List<Object>) o : null;
+    }
+    static String str(Map<String, Object> m, String k) {
+        if (m == null) return "";
+        Object v = m.get(k);
+        if (v == null) return "";
+        if (v instanceof Double) {
+            double d = (Double) v;
+            return d == Math.floor(d) ? String.valueOf((long) d) : String.valueOf(d);
+        }
+        return String.valueOf(v).trim();
+    }
+    static int num(Map<String, Object> m, String k, int def) {
+        String s = str(m, k);
+        try { return (int) Double.parseDouble(s); } catch (Exception e) { return def; }
+    }
+
+    // ---------- TVBox config ----------
+    public static class Site {
+        public String key = "", name = "", api = "", ext = "", jar = "";
+        public int type = -1;
+        public boolean searchable = true;
+        /** type 0/1 collection APIs run natively; type 3 needs a service. */
+        public boolean supported() { return (type == 0 || type == 1) && api.startsWith("http"); }
+        public String kindLabel() {
+            if (type == 1) return "JSON源";
+            if (type == 0) return "XML源";
+            if (type == 3) return api.toLowerCase(Locale.US).contains(".py")
+                    ? "py源·需服务" : "猫源/蜘蛛·需服务";
+            return "type" + type + "·不支持";
+        }
+    }
+
+    /** Strip a possible base64-ish wrapper is out of scope; plain JSON only. */
+    public static List<Site> parseTvBoxConfig(String json) {
+        List<Site> out = new ArrayList<>();
+        Map<String, Object> root = asMap(parseJson(json));
+        if (root == null) return out;
+        List<Object> sites = asList(root.get("sites"));
+        if (sites == null) return out;
+        for (Object o : sites) {
+            Map<String, Object> m = asMap(o);
+            if (m == null) continue;
+            Site s = new Site();
+            s.key = str(m, "key");
+            s.name = str(m, "name");
+            if (s.name.isEmpty()) s.name = s.key;
+            s.type = num(m, "type", -1);
+            s.api = str(m, "api");
+            Object ext = m.get("ext");
+            s.ext = ext instanceof String ? (String) ext : "";
+            s.jar = str(m, "jar");
+            s.searchable = num(m, "searchable", 1) != 0;
+            if (!s.name.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+
+    // ---------- MacCMS collection API ----------
+    public static class Cat { public String id = "", name = ""; }
+    public static class Vod {
+        public String id = "", name = "", pic = "", remarks = "", year = "";
+        public String typeName = "", actor = "", director = "", content = "";
+        public String playFrom = "", playUrl = "";
+    }
+    public static class Episode { public String name = "", url = ""; }
+    public static class Line {
+        public String name = "";
+        public List<Episode> episodes = new ArrayList<>();
+    }
+
+    static String enc(String s) {
+        try { return URLEncoder.encode(s == null ? "" : s, "UTF-8"); }
+        catch (UnsupportedEncodingException e) { return s == null ? "" : s; }
+    }
+    static String joinQuery(String api, String query) {
+        if (api.contains("?")) return api + (api.endsWith("?") || api.endsWith("&") ? "" : "&") + query;
+        return api + "?" + query;
+    }
+    /** Category + first page list: ac=list (JSON) / ac=list (XML). */
+    public static String listUrl(Site s, String typeId, int page) {
+        String q = "ac=" + (s.type == 1 ? "videolist" : "list")
+                + (typeId == null || typeId.isEmpty() ? "" : "&t=" + enc(typeId))
+                + "&pg=" + Math.max(1, page);
+        return joinQuery(s.api, q);
+    }
+    public static String searchUrl(Site s, String keyword, int page) {
+        return joinQuery(s.api, "ac=" + (s.type == 1 ? "videolist" : "list")
+                + "&wd=" + enc(keyword) + "&pg=" + Math.max(1, page));
+    }
+    public static String detailUrl(Site s, String vodId) {
+        return joinQuery(s.api, "ac=" + (s.type == 1 ? "videolist" : "detail")
+                + "&ids=" + enc(vodId));
+    }
+
+    public static class Page {
+        public List<Cat> cats = new ArrayList<>();
+        public List<Vod> vods = new ArrayList<>();
+        public int page = 1, pageCount = 1, total = 0;
+    }
+
+    static Vod vodFromJson(Map<String, Object> m) {
+        Vod v = new Vod();
+        v.id = str(m, "vod_id");
+        v.name = str(m, "vod_name");
+        v.pic = str(m, "vod_pic");
+        v.remarks = str(m, "vod_remarks");
+        v.year = str(m, "vod_year");
+        v.typeName = str(m, "type_name");
+        v.actor = str(m, "vod_actor");
+        v.director = str(m, "vod_director");
+        v.content = stripHtml(str(m, "vod_content"));
+        if (v.content.isEmpty()) v.content = stripHtml(str(m, "vod_blurb"));
+        v.playFrom = str(m, "vod_play_from");
+        v.playUrl = str(m, "vod_play_url");
+        return v;
+    }
+    public static String stripHtml(String s) {
+        if (s == null) return "";
+        return Core.unescapeXml(s.replaceAll("(?is)<br\\s*/?>", "\n")
+                .replaceAll("(?is)<[^>]+>", "")).trim();
+    }
+
+    public static Page parseMacJson(String json) {
+        Page pg = new Page();
+        Map<String, Object> root = asMap(parseJson(json));
+        if (root == null) return pg;
+        pg.page = num(root, "page", 1);
+        pg.pageCount = num(root, "pagecount", 1);
+        pg.total = num(root, "total", 0);
+        List<Object> cls = asList(root.get("class"));
+        if (cls != null) for (Object o : cls) {
+            Map<String, Object> m = asMap(o);
+            if (m == null) continue;
+            Cat c = new Cat();
+            c.id = str(m, "type_id");
+            c.name = str(m, "type_name");
+            if (!c.id.isEmpty() && !c.name.isEmpty()) pg.cats.add(c);
+        }
+        List<Object> list = asList(root.get("list"));
+        if (list != null) for (Object o : list) {
+            Map<String, Object> m = asMap(o);
+            if (m == null) continue;
+            Vod v = vodFromJson(m);
+            if (!v.name.isEmpty()) pg.vods.add(v);
+        }
+        return pg;
+    }
+
+    static String xmlTag(String xml, String tag) {
+        Matcher m = Pattern.compile("(?is)<" + tag + "(?:\\s[^>]*)?>(.*?)</" + tag + ">")
+                .matcher(xml);
+        if (!m.find()) return "";
+        String v = m.group(1).trim();
+        if (v.startsWith("<![CDATA[") && v.endsWith("]]>"))
+            v = v.substring(9, v.length() - 3);
+        return Core.unescapeXml(v).trim();
+    }
+    static String xmlAttr(String tagText, String attr) {
+        Matcher m = Pattern.compile(attr + "\\s*=\\s*\"([^\"]*)\"").matcher(tagText);
+        return m.find() ? Core.unescapeXml(m.group(1)) : "";
+    }
+    /** MacCMS XML: <rss><list page pagecount><video>...<dl><dd flag=..>eps</dd></dl> */
+    public static Page parseMacXml(String xml) {
+        Page pg = new Page();
+        if (xml == null) return pg;
+        Matcher lm = Pattern.compile("(?is)<list\\s([^>]*)>").matcher(xml);
+        if (lm.find()) {
+            try { pg.page = Integer.parseInt(xmlAttr(lm.group(1), "page")); } catch (Exception ignored) {}
+            try { pg.pageCount = Integer.parseInt(xmlAttr(lm.group(1), "pagecount")); } catch (Exception ignored) {}
+            try { pg.total = Integer.parseInt(xmlAttr(lm.group(1), "recordcount")); } catch (Exception ignored) {}
+        }
+        Matcher cm = Pattern.compile("(?is)<ty\\s+id=\"([^\"]*)\"[^>]*>(.*?)</ty>").matcher(xml);
+        while (cm.find()) {
+            Cat c = new Cat();
+            c.id = Core.unescapeXml(cm.group(1));
+            c.name = stripHtml(cm.group(2));
+            if (!c.id.isEmpty() && !c.name.isEmpty()) pg.cats.add(c);
+        }
+        Matcher vm = Pattern.compile("(?is)<video>(.*?)</video>").matcher(xml);
+        while (vm.find()) {
+            String x = vm.group(1);
+            Vod v = new Vod();
+            v.id = xmlTag(x, "id");
+            v.name = xmlTag(x, "name");
+            v.pic = xmlTag(x, "pic");
+            v.remarks = xmlTag(x, "note");
+            v.year = xmlTag(x, "year");
+            v.typeName = xmlTag(x, "type");
+            v.actor = xmlTag(x, "actor");
+            v.director = xmlTag(x, "director");
+            v.content = stripHtml(xmlTag(x, "des"));
+            StringBuilder from = new StringBuilder(), urls = new StringBuilder();
+            Matcher dm = Pattern.compile("(?is)<dd\\s+flag=\"([^\"]*)\"[^>]*>(.*?)</dd>").matcher(x);
+            while (dm.find()) {
+                if (from.length() > 0) { from.append("$$$"); urls.append("$$$"); }
+                from.append(Core.unescapeXml(dm.group(1)));
+                String body = dm.group(2).trim();
+                if (body.startsWith("<![CDATA[") && body.endsWith("]]>"))
+                    body = body.substring(9, body.length() - 3);
+                urls.append(Core.unescapeXml(body).trim());
+            }
+            v.playFrom = from.toString();
+            v.playUrl = urls.toString();
+            if (!v.name.isEmpty()) pg.vods.add(v);
+        }
+        return pg;
+    }
+
+    /**
+     * vod_play_from / vod_play_url: lines split by $$$, episodes by #,
+     * each episode "name$url" (name optional).
+     */
+    public static List<Line> parsePlayLines(String playFrom, String playUrl) {
+        List<Line> out = new ArrayList<>();
+        if (playUrl == null || playUrl.trim().isEmpty()) return out;
+        String[] froms = (playFrom == null ? "" : playFrom).split("\\$\\$\\$", -1);
+        String[] groups = playUrl.split("\\$\\$\\$", -1);
+        for (int i = 0; i < groups.length; i++) {
+            Line line = new Line();
+            line.name = i < froms.length && !froms[i].trim().isEmpty()
+                    ? froms[i].trim() : "线路" + (i + 1);
+            for (String ep : groups[i].split("#")) {
+                ep = ep.trim();
+                if (ep.isEmpty()) continue;
+                Episode e = new Episode();
+                int d = ep.indexOf('$');
+                if (d >= 0) {
+                    e.name = ep.substring(0, d).trim();
+                    e.url = ep.substring(d + 1).trim();
+                } else {
+                    e.url = ep;
+                }
+                if (e.name.isEmpty()) e.name = "第" + (line.episodes.size() + 1) + "集";
+                if (e.url.startsWith("http")) line.episodes.add(e);
+            }
+            if (!line.episodes.isEmpty()) out.add(line);
+        }
+        return out;
+    }
+
+    public static boolean isDirectPlayable(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(Locale.US);
+        int q = u.indexOf('?');
+        if (q > 0) u = u.substring(0, q);
+        return u.endsWith(".m3u8") || u.endsWith(".mp4") || u.endsWith(".mkv")
+                || u.endsWith(".ts") || u.endsWith(".flv") || u.contains(".m3u8");
+    }
+}

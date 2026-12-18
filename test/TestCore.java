@@ -1,4 +1,5 @@
 import com.niu.posterwall.Core;
+import com.niu.posterwall.Online;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -667,6 +668,58 @@ public class TestCore {
         Core.ReleaseInfo noApk = Core.parseReleaseJson(
                 "{\"tag_name\":\"v9.9.9\",\"assets\":[]}");
         check(noApk != null && noApk.apkUrl.isEmpty(), "release no apk asset");
+
+        // ---- Online sources v0.5.0 ----
+        String cfg = "{\"sites\":["
+            + "{\"key\":\"a\",\"name\":\"JSON站\",\"type\":1,\"api\":\"https://example.com/api.php/provide/vod/\",\"searchable\":1},"
+            + "{\"key\":\"b\",\"name\":\"XML站\",\"type\":0,\"api\":\"https://example.com/api.php/provide/vod/at/xml/\"},"
+            + "{\"key\":\"c\",\"name\":\"猫源站\",\"type\":3,\"api\":\"csp_Cat\",\"ext\":\"https://example.com/ext.json\"},"
+            + "{\"key\":\"d\",\"name\":\"py站\",\"type\":3,\"api\":\"https://example.com/spider.py\"}]}";
+        List<Online.Site> sites = Online.parseTvBoxConfig(cfg);
+        check(sites.size() == 4, "tvbox config site count");
+        check(sites.get(0).supported() && sites.get(1).supported(), "type0/1 supported");
+        check(!sites.get(2).supported() && !sites.get(3).supported(), "type3 needs service");
+        check(sites.get(3).kindLabel().contains("py"), "py label");
+        check(Online.listUrl(sites.get(0), "2", 3).contains("ac=videolist&t=2&pg=3"), "json list url");
+        check(Online.searchUrl(sites.get(1), "电影", 1).contains("ac=list&wd="), "xml search url");
+        check(Online.detailUrl(sites.get(0), "42").contains("ids=42"), "detail url");
+
+        String mac = "{\"code\":1,\"page\":2,\"pagecount\":9,\"total\":180,"
+            + "\"class\":[{\"type_id\":1,\"type_name\":\"电影\"},{\"type_id\":2,\"type_name\":\"电视剧\"}],"
+            + "\"list\":[{\"vod_id\":42,\"vod_name\":\"测试片\",\"vod_pic\":\"https://img.example.com/p.jpg\","
+            + "\"vod_remarks\":\"HD\",\"vod_year\":\"2026\",\"type_name\":\"电影\",\"vod_actor\":\"甲,乙\","
+            + "\"vod_content\":\"<p>简介<br>第二行</p>\","
+            + "\"vod_play_from\":\"线路A$$$线路B\","
+            + "\"vod_play_url\":\"第1集$https://cdn.example.com/1.m3u8#第2集$https://cdn.example.com/2.m3u8"
+            + "$$$正片$https://cdn.example.com/movie.mp4\"}]}";
+        Online.Page pg = Online.parseMacJson(mac);
+        check(pg.page == 2 && pg.pageCount == 9 && pg.total == 180, "mac json paging");
+        check(pg.cats.size() == 2 && pg.cats.get(0).name.equals("电影"), "mac json cats");
+        check(pg.vods.size() == 1 && pg.vods.get(0).name.equals("测试片")
+                && pg.vods.get(0).content.contains("简介"), "mac json vod");
+        List<Online.Line> lines = Online.parsePlayLines(
+                pg.vods.get(0).playFrom, pg.vods.get(0).playUrl);
+        check(lines.size() == 2 && lines.get(0).episodes.size() == 2
+                && lines.get(1).episodes.get(0).name.equals("正片"), "play lines split");
+        check(Online.isDirectPlayable(lines.get(0).episodes.get(0).url), "m3u8 direct");
+        check(!Online.isDirectPlayable("https://example.com/play?id=1"), "parse page not direct");
+
+        String macXml = "<rss><class><ty id=\"1\">电影</ty></class>"
+            + "<list page=\"1\" pagecount=\"5\" recordcount=\"99\">"
+            + "<video><id>7</id><name><![CDATA[XML片]]></name><pic>https://img.example.com/x.jpg</pic>"
+            + "<note>更新至3集</note><year>2025</year><type>电视剧</type>"
+            + "<actor>丙</actor><director>丁</director><des>剧情简介</des>"
+            + "<dl><dd flag=\"线路X\"><![CDATA[第1集$https://cdn.example.com/x1.m3u8#"
+            + "第2集$https://cdn.example.com/x2.m3u8]]></dd></dl></video></list></rss>";
+        Online.Page xg = Online.parseMacXml(macXml);
+        check(xg.pageCount == 5 && xg.total == 99 && xg.cats.size() == 1, "mac xml paging/cats");
+        check(xg.vods.size() == 1 && xg.vods.get(0).name.equals("XML片"), "mac xml vod");
+        List<Online.Line> xl = Online.parsePlayLines(
+                xg.vods.get(0).playFrom, xg.vods.get(0).playUrl);
+        check(xl.size() == 1 && xl.get(0).name.equals("线路X")
+                && xl.get(0).episodes.size() == 2, "mac xml play lines");
+        check(Online.parseTvBoxConfig("not json").isEmpty(), "bad config empty");
+        check(Online.parsePlayLines("", "").isEmpty(), "empty play lines");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }
