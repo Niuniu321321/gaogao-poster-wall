@@ -29,7 +29,7 @@ SDK = os.path.join(TOOLS, "android-sdk")
 BT = os.path.join(SDK, "build-tools/34.0.0")
 ANDROID_JAR = os.path.join(SDK, "platforms/android-34/android.jar")
 OUT = os.environ.get("OUT", os.path.join(
-    ROOT, "gaogao-poster-wall-v0.6.3.apk"))
+    ROOT, "gaogao-poster-wall-v0.6.4.apk"))
 ABIS = ["arm64-v8a", "armeabi-v7a"]
 BOOTSTRAP_NATIVE = ["_bz2.so", "_ctypes.so", "_datetime.so", "_lzma.so",
                     "_random.so", "_sha512.so", "_struct.so", "binascii.so",
@@ -86,6 +86,14 @@ def main():
             for name in z.namelist():
                 if name.endswith("/") or ".dist-info/" in name:
                     continue
+                # chaquopy-* native-dependency wheels (libxml2/libxslt/
+                # libffi): only chaquopy/lib/*.so is needed at runtime --
+                # the importer extracts DT_NEEDED libs from there.
+                # Headers/pkgconfig are build-time only.
+                if name.startswith("chaquopy/") and not (
+                        name.startswith("chaquopy/lib/")
+                        and name.endswith(".so")):
+                    continue
                 data = z.read(name)
                 if name.endswith(".so") and abi:
                     per_abi[abi][name] = data
@@ -93,6 +101,18 @@ def main():
                     continue
                 else:
                     common[name] = data
+    # Native dependency closure: DT_NEEDED of the bundled extension
+    # modules that is not satisfied by the target jniLibs
+    # (libssl/libcrypto_chaquopy) or system libs must be present as
+    # chaquopy/lib/*.so in each ABI's requirements zip, or dlopen
+    # fails on device (lxml etree.so -> libxslt/libexslt/libxml2,
+    # _cffi_backend.so -> libffi).
+    for abi in ABIS:
+        for lib in ("libxml2.so", "libxslt.so", "libexslt.so",
+                    "libffi.so"):
+            assert f"chaquopy/lib/{lib}" in per_abi[abi], \
+                f"missing chaquopy/lib/{lib} for {abi} " \
+                f"(download chaquopy-* wheels into {wheels})"
     make_zip(list(common.items()),
              os.path.join(asset_dir, "requirements-common.imy"))
     for abi in ABIS:

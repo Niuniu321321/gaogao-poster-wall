@@ -47,6 +47,12 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 keystore，不要提交进仓库（`.gitignore` 已忽略 `*.keystore`）；
 换签名安装会被系统拒绝，只能卸载重装（会丢设置和已扫索引）。
 
+带 Python 运行时的完整包用 `assemble.py` 组装（Chaquopy 制品与轮子
+放在 `~/workspace/tools/chaquopy/`）。注意原生依赖轮子不能漏：
+lxml 需要 `chaquopy-libxml2` + `chaquopy-libxslt`，cffi 需要
+`chaquopy-libffi`（双 ABI，来自 chaquo.com/pypi-13.1），
+`assemble.py` 会断言 `chaquopy/lib/*.so` 齐全，缺了直接报错。
+
 桌面逻辑单测（版本比较、Release 解析、扫描/分组等纯逻辑）：
 
 ```bash
