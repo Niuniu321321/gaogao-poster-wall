@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.1";
+    static final String APP_VERSION = "0.7.2";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -138,6 +138,7 @@ public class MainActivity extends Activity {
     List<Online.Cat> onlineCats = new ArrayList<>();
     Runnable onlineReturn; // back target while playing an online episode
     long onlineResumePos = 0; String onlineResumeEp = ""; // continue-play handoff
+    ImageView detailHeroBg; // released before playback starts
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -374,8 +375,43 @@ public class MainActivity extends Activity {
     MediaPlayer splashPlayer;
     final Runnable splashTimeout = this::finishSplash;
 
+    // v0.7.2: uncaught crashes (incl. async callbacks) are written to a
+    // private file synchronously, then shown on next launch with copy.
+    void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                java.io.FileOutputStream fos = openFileOutput("crash.txt", MODE_PRIVATE);
+                fos.write(("v" + APP_VERSION + " " + new java.util.Date() + "\n"
+                        + t.getName() + "\n" + sw).getBytes("UTF-8"));
+                fos.flush(); fos.close();
+            } catch (Throwable ignored) {}
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+    }
+    void showCrashIfAny() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "crash.txt");
+            if (!f.exists() || f.length() == 0) return;
+            byte[] buf = new byte[(int) Math.min(f.length(), 65536)];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int n = fis.read(buf); fis.close();
+            final String text = new String(buf, 0, Math.max(0, n), "UTF-8");
+            f.delete();
+            new AlertDialog.Builder(this)
+                    .setTitle("上次闪退原因")
+                    .setMessage(Core.crashSummary(text))
+                    .setPositiveButton("复制全文", (d, w) -> copyText("crash", text))
+                    .setNegativeButton("知道了", null)
+                    .show();
+        } catch (Throwable ignored) {}
+    }
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        installCrashHandler();
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
         if (isTv()) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         sortMode = prefs.getInt("sortMode", 0);
@@ -390,6 +426,7 @@ public class MainActivity extends Activity {
         if (ScanService.running) { scanning = true; scanStatus = ScanService.statusText; }
         if (pinEnabled()) { locked = true; showLockScreen(); }
         else showHome();
+        ui.postDelayed(this::showCrashIfAny, 900);
         // Resume unfinished .nfo backfill (process killed / updated):
         // unchecked items are re-derived from the index, paced gently.
         ui.postDelayed(() -> {
@@ -851,7 +888,8 @@ public class MainActivity extends Activity {
         v.setClipToOutline(true);
         v.setOutlineProvider(new ViewOutlineProvider() {
             public void getOutline(View view, Outline o) {
-                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
+                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                    Core.clampOutlineRadius(dp(radiusDp), view.getHeight()));
             }
         });
     }
@@ -5570,6 +5608,7 @@ public class MainActivity extends Activity {
         if (posterItem != null && (posterItem.demo
                 || !posterItem.posterUrl.isEmpty())) {
             ImageView bg = new ImageView(this);
+            detailHeroBg = bg;
             bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
             bg.setColorFilter(0xFF8A8A8A, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
@@ -5642,13 +5681,19 @@ public class MainActivity extends Activity {
     void setBlurred(ImageView iv, Bitmap bmp) {
         try {
             if (bmp == null || bmp.isRecycled()) return;
-            int w = Math.max(16, bmp.getWidth() / 28);
-            int h = Math.max(16, bmp.getHeight() / 28);
+            int w = Math.max(16, Math.min(64, bmp.getWidth() / 14));
+            int h = Math.max(16, Math.min(64, bmp.getHeight() / 14));
             iv.setImageBitmap(Bitmap.createScaledBitmap(bmp, w, h, true));
-        } catch (Throwable e) {
-            try { if (bmp != null && !bmp.isRecycled()) iv.setImageBitmap(bmp); }
-            catch (Throwable ignored) {}
-        }
+        } catch (Throwable e) { try { iv.setImageBitmap(null); } catch (Throwable ignored) {} }
+    }
+    void releaseDetailHero() {
+        try {
+            if (detailHeroBg != null) {
+                posterViews.remove(detailHeroBg);
+                detailHeroBg.setImageBitmap(null);
+                detailHeroBg = null;
+            }
+        } catch (Throwable ignored) {}
     }
     // Play pill with progress fill + 收藏/喜欢/更多 capsule.
     // pct >= 0: purple fill to pct (continue); pct < 0: full accent fill.
@@ -5659,13 +5704,8 @@ public class MainActivity extends Activity {
         row.setPadding(0, dp(6), 0, dp(4));
         FrameLayout playBtn = new FrameLayout(this);
         playBtn.setBackground(strokeBg(0xFF232B36, CARD_LINE, R_PILL));
-        playBtn.setClipToOutline(true);
-        playBtn.setOutlineProvider(new ViewOutlineProvider() {
-            public void getOutline(View v, Outline o) {
-                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(),
-                        Core.clampOutlineRadius(dp(26), v.getHeight()));
-            }
-        });
+        // No clipToOutline/outline provider: suspected HWUI crash path on
+        // some ROMs when the pill is tapped; pill bg radius is enough.
         playBtn.setFocusable(true); playBtn.setClickable(true);
         View fill = new View(this);
         fill.setBackground(pct >= 0
@@ -6877,6 +6917,7 @@ public class MainActivity extends Activity {
     }
     void showPlayerInner(Core.Item it, long resumeMs) {
         if (Core.isIso(it.fileName)) { showIsoDialog(it, resumeMs); return; }
+        releaseDetailHero(); // free hero bitmap before decoder allocates
         clearNew(it);
         playing = it; inPlayer = true; fillMode = false;
         skipTempOff = false; outroTriggered = false; videoW = 0; videoH = 0; playResumeMs = resumeMs;

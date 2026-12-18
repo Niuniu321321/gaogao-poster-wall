@@ -861,6 +861,13 @@ public class TestCore {
         check(Core.clampOutlineRadius(9999f, 52) == 26f, "outline radius clamp");
         check(Core.clampOutlineRadius(10f, 52) == 10f, "outline radius keep");
         check(Core.clampOutlineRadius(10f, 0) == 0f, "outline radius zero height");
+        check(Core.crashSummary("a\nb").equals("a\nb"), "crash summary short");
+        check(Core.crashSummary(null).isEmpty(), "crash summary null");
+        StringBuilder longCrash = new StringBuilder();
+        for (int i = 0; i < 30; i++) longCrash.append("line").append(i).append("\n");
+        check(Core.crashSummary(longCrash.toString()).length() > 0
+                && !Core.crashSummary(longCrash.toString()).contains("line29"),
+                "crash summary truncated");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

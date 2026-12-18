@@ -2071,6 +2071,18 @@ public class Core {
         if (heightPx <= 0) return 0f;
         return Math.max(0f, Math.min(wantPx, heightPx / 2f));
     }
+    /** First lines of a crash dump for the next-launch dialog. */
+    public static String crashSummary(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String[] lines = text.split("\n");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length && i < 14; i++) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append(lines[i].length() > 160 ? lines[i].substring(0, 160) : lines[i]);
+        }
+        if (lines.length > 14) sb.append("\n\u2026\uff08\u5168\u6587\u70b9\u590d\u5236\uff09");
+        return sb.toString();
+    }
     /** Score is displayable only when present and non-zero; never invent. */
     public static boolean hasScore(String score) {
         if (score == null) return false;
