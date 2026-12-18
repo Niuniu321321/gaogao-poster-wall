@@ -61,7 +61,7 @@ java -cp /tmp/pwtest TestCore
 - 无在线刮削；没有本地海报/.nfo 的影片显示占位
 - 个人手搓项目，未声明开源许可证，仅供个人学习参考
 
-## 在线源（v0.5.0 第一期）
+## 在线源（v0.5.1）
 
 底部「在线」入口。应用不内置任何片源配置，所有地址由用户自己填写：
 
@@ -70,6 +70,7 @@ java -cp /tmp/pwtest TestCore
   m3u8/mp4 直链用内置播放器播放（带 User-Agent/Referer）。加密或压缩的配置暂不支持。
 - **猫源（CatPaw JS）/ py 源 / jar 蜘蛛**：本应用是纯 Java 原生应用，没有
   JS/Python/dex 蜘蛛运行时，**本地不能直接运行** type=3 源。需接用户自有的
-  CatPawOpen / drpy-node 类 HTTP 服务：在「猫源 / py源服务」填服务地址，
-  应用按常见约定尝试 `/config`、`/sites` 列源（未真机实测，接口以你的服务为准）。
+  CatPawOpen / drpy-node 类 HTTP 服务：在「猫源 / py源服务」填服务根地址
+  （自动拼 `/config/1`）或完整配置地址，加载出的 type=4 服务源可直接进：
+  分类 / 列表 / 搜索 / 详情 / 选集，播放时向服务要直链（带返回的 header）。
 - 本地 115/WebDAV 海报墙不受影响。

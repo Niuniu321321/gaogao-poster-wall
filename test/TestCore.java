@@ -720,6 +720,39 @@ public class TestCore {
                 && xl.get(0).episodes.size() == 2, "mac xml play lines");
         check(Online.parseTvBoxConfig("not json").isEmpty(), "bad config empty");
         check(Online.parsePlayLines("", "").isEmpty(), "empty play lines");
+        // ---- type4 drpy-node service sources v0.5.1 ----
+        String cfg4 = "{\"sites\":[{\"key\":\"drpyS_瓜子\",\"name\":\"瓜子(DS)\","
+                + "\"type\":4,\"api\":\"http://127.0.0.1:5757/api/瓜子\"}]}";
+        List<Online.Site> s4 = Online.parseTvBoxConfig(cfg4);
+        check(s4.size() == 1 && s4.get(0).supported()
+                && s4.get(0).kindLabel().contains("服务源"), "type4 supported label");
+        check(Online.listUrl(s4.get(0), "", 1)
+                .equals("http://127.0.0.1:5757/api/%E7%93%9C%E5%AD%90"), "type4 home url encoded");
+        check(Online.listUrl(s4.get(0), "2", 3).contains("ac=list&t=2&pg=3"), "type4 cat url");
+        check(Online.searchUrl(s4.get(0), "电影", 1).contains("ac=list&wd="), "type4 search url");
+        check(Online.detailUrl(s4.get(0), "abc").contains("ac=list&ids=abc"), "type4 detail url");
+        check(Online.playUrl(s4.get(0), "线路1", "ep9").contains("flag=")
+                && Online.playUrl(s4.get(0), "线路1", "ep9").contains("play=ep9"), "type4 play url");
+        String t4 = "{\"class\":[{\"type_id\":\"1\",\"type_name\":\"电影\"}],"
+                + "\"list\":[{\"vod_id\":\"v1\",\"vod_name\":\"服务片\","
+                + "\"vod_pic\":\"http://x/p.jpg\",\"vod_remarks\":\"HD\","
+                + "\"vod_play_from\":\"线路1\",\"vod_play_url\":\"第1集$ep1#第2集$ep2\"}],"
+                + "\"page\":1,\"pagecount\":3}";
+        Online.Page p4 = Online.parseMacJson(t4);
+        check(p4.cats.size() == 1 && p4.vods.size() == 1 && p4.pageCount == 3, "type4 page parse");
+        List<Online.Line> l4 = Online.parsePlayLines(
+                p4.vods.get(0).playFrom, p4.vods.get(0).playUrl);
+        check(l4.size() == 1 && l4.get(0).episodes.size() == 2
+                && l4.get(0).episodes.get(0).url.equals("ep1"), "type4 episode ids kept");
+        Online.PlayResult pr = Online.parsePlayResult(
+                "{\"parse\":0,\"url\":\"http://x/a.m3u8\","
+                + "\"header\":{\"Referer\":\"http://x/\",\"User-Agent\":\"UA\"}}");
+        check(pr.url.endsWith(".m3u8") && pr.parse == 0
+                && "UA".equals(pr.header.get("User-Agent")), "type4 play result header");
+        check(Online.serviceConfigUrl("http://127.0.0.1:5757")
+                .equals("http://127.0.0.1:5757/config/1"), "service root appends config");
+        check(Online.serviceConfigUrl("http://127.0.0.1:5757/config/1")
+                .equals("http://127.0.0.1:5757/config/1"), "service config as-is");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

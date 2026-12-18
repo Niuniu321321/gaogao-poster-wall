@@ -146,9 +146,13 @@ public class Online {
         public String key = "", name = "", api = "", ext = "", jar = "";
         public int type = -1;
         public boolean searchable = true;
-        /** type 0/1 collection APIs run natively; type 3 needs a service. */
-        public boolean supported() { return (type == 0 || type == 1) && api.startsWith("http"); }
+        /** type 0/1 collection APIs and type 4 service APIs run natively;
+         *  type 3 (jar/JS/py) needs a user-run service such as drpy-node. */
+        public boolean supported() {
+            return (type == 0 || type == 1 || type == 4) && api.startsWith("http");
+        }
         public String kindLabel() {
+            if (type == 4) return "服务源·可进";
             if (type == 1) return "JSON源";
             if (type == 0) return "XML源";
             if (type == 3) return api.toLowerCase(Locale.US).contains(".py")
@@ -199,12 +203,44 @@ public class Online {
         try { return URLEncoder.encode(s == null ? "" : s, "UTF-8"); }
         catch (UnsupportedEncodingException e) { return s == null ? "" : s; }
     }
+    /** Percent-encode non-ASCII in the path (drpy api urls carry Chinese
+     *  source names, e.g. http://127.0.0.1:5757/api/瓜子). */
+    public static String encodeApiPath(String api) {
+        if (api == null) return "";
+        int q = api.indexOf('?');
+        String head = q >= 0 ? api.substring(0, q) : api;
+        String tail = q >= 0 ? api.substring(q) : "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < head.length(); i++) {
+            char c = head.charAt(i);
+            if (c < 128) sb.append(c);
+            else {
+                try {
+                    for (byte b : String.valueOf(c).getBytes("UTF-8"))
+                        sb.append(String.format("%%%02X", b & 0xff));
+                } catch (Exception e) { sb.append(c); }
+            }
+        }
+        return sb + tail;
+    }
     static String joinQuery(String api, String query) {
+        api = encodeApiPath(api);
         if (api.contains("?")) return api + (api.endsWith("?") || api.endsWith("&") ? "" : "&") + query;
         return api + "?" + query;
     }
+    /** Service root -> drpy-node config url; full config url stays as-is. */
+    public static String serviceConfigUrl(String base) {
+        if (base == null) return "";
+        String b = base.trim();
+        while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
+        if (b.contains("/config/") || b.endsWith("/config")) return b;
+        return b + "/config/1";
+    }
     /** Category + first page list: ac=list (JSON) / ac=list (XML). */
     public static String listUrl(Site s, String typeId, int page) {
+        // type 4 home: bare api returns class + list.
+        if (s.type == 4 && (typeId == null || typeId.isEmpty()) && page <= 1)
+            return encodeApiPath(s.api);
         String q = "ac=" + (s.type == 1 ? "videolist" : "list")
                 + (typeId == null || typeId.isEmpty() ? "" : "&t=" + enc(typeId))
                 + "&pg=" + Math.max(1, page);
@@ -215,8 +251,37 @@ public class Online {
                 + "&wd=" + enc(keyword) + "&pg=" + Math.max(1, page));
     }
     public static String detailUrl(Site s, String vodId) {
-        return joinQuery(s.api, "ac=" + (s.type == 1 ? "videolist" : "detail")
+        return joinQuery(s.api, "ac=" + (s.type == 0 ? "detail" : s.type == 1 ? "videolist" : "list")
                 + "&ids=" + enc(vodId));
+    }
+    /** type 4 play: ?flag=<line>&play=<episode id or url> */
+    public static String playUrl(Site s, String flag, String playId) {
+        return joinQuery(s.api, "flag=" + enc(flag) + "&play=" + enc(playId));
+    }
+    public static class PlayResult {
+        public String url = "";
+        public int parse = 0;
+        public Map<String, String> header = new LinkedHashMap<>();
+    }
+    public static PlayResult parsePlayResult(String json) {
+        PlayResult r = new PlayResult();
+        Map<String, Object> root = asMap(parseJson(json));
+        if (root == null) return r;
+        r.url = str(root, "url");
+        r.parse = num(root, "parse", 0);
+        Object h = root.get("header");
+        Map<String, Object> hm = asMap(h);
+        if (hm != null) {
+            for (Map.Entry<String, Object> e : hm.entrySet())
+                if (e.getValue() != null) r.header.put(e.getKey(), String.valueOf(e.getValue()));
+        } else if (h instanceof String) {
+            for (String part : ((String) h).split("[\r\n]+")) {
+                int i = part.indexOf(':');
+                if (i > 0) r.header.put(part.substring(0, i).trim(),
+                        part.substring(i + 1).trim());
+            }
+        }
+        return r;
     }
 
     public static class Page {
@@ -358,7 +423,7 @@ public class Online {
                     e.url = ep;
                 }
                 if (e.name.isEmpty()) e.name = "第" + (line.episodes.size() + 1) + "集";
-                if (e.url.startsWith("http")) line.episodes.add(e);
+                if (!e.url.isEmpty()) line.episodes.add(e); // type4 episode ids may not be urls
             }
             if (!line.episodes.isEmpty()) out.add(line);
         }

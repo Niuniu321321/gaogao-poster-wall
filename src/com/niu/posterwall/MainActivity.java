@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.5.0";
+    static final String APP_VERSION = "0.5.1";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -136,6 +136,7 @@ public class MainActivity extends Activity {
     int onlinePage = 1, onlinePageCount = 1;
     List<Online.Cat> onlineCats = new ArrayList<>();
     Runnable onlineReturn; // back target while playing an online episode
+    java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
     int srcExpanded = -1; // which source card is expanded (-1 = all folded)
     Map<String, String> srcTestMsg = new HashMap<>();
@@ -7283,6 +7284,7 @@ public class MainActivity extends Activity {
                     java.net.URL pu = new java.net.URL(it.videoUrl);
                     headers.put("Referer", pu.getProtocol() + "://" + pu.getHost() + "/");
                 } catch (Exception ignored) {}
+                if (onlinePlayHeaders != null) headers.putAll(onlinePlayHeaders);
             }
             player.setDataSource(this, Uri.parse(it.videoUrl), headers);
             player.setOnPreparedListener(mp -> {
@@ -7656,9 +7658,10 @@ public class MainActivity extends Activity {
         onlineSite = null;
         LinearLayout root = col();
         root.addView(sectionTitle("◎ 在线源"));
-        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源可直接用；猫源(JS)、py 源、jar 蜘蛛"
-                + "本地跑不了，需接你自有的 CatPawOpen / drpy-node 服务。地址都由你自己填，"
-                + "应用不内置任何片源。", T_SMALL, SUB);
+        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源、type4 服务源可直接用；猫源(JS)、py 源、"
+                + "jar 蜘蛛本地跑不了，先开手机 drpy-node，再把服务配置地址"
+                + " http://127.0.0.1:5757/config/1（同机）填到下面加载，里面的源就能进。"
+                + "地址都由你自己填，应用不内置任何片源。", T_SMALL, SUB);
         tip.setPadding(dp(2), dp(2), dp(2), dp(8));
         root.addView(tip);
 
@@ -7714,8 +7717,8 @@ public class MainActivity extends Activity {
                     });
                 } else {
                     b.setOnClickListener(v -> toast("「" + s.name + "」是" + s.kindLabel()
-                            + "，本地无运行时；把猫/py 服务地址填到下面，"
-                            + "或换 JSON/XML 源"));
+                            + "，本地无运行时；先开 drpy-node，把服务配置地址"
+                            + " http://127.0.0.1:5757/config/1 填到下面加载"));
                 }
                 root.addView(b);
             }
@@ -7723,9 +7726,9 @@ public class MainActivity extends Activity {
 
         LinearLayout svc = cardBox();
         svc.addView(sectionTitle("猫源 / py源服务"));
-        TextView svcTip = tv("填你自有服务地址（如手机 drpy-node http://127.0.0.1:5757 "
-                + "或 CatPawOpen 服务）。接口按常见约定尝试：/config、/sites 列源；"
-                + "未真机实测，连不上会把试过的地址报出来。", T_SMALL, SUB);
+        TextView svcTip = tv("填服务根地址（如 http://127.0.0.1:5757）会自动拼 /config/1；"
+                + "也可直接填完整配置地址 http://127.0.0.1:5757/config/1。"
+                + "盒子上用手机的局域网 IP 代替 127.0.0.1。", T_SMALL, SUB);
         svc.addView(svcTip);
         EditText svcField = field("服务地址（http://IP:端口）",
                 prefs.getString("online_svc_url", ""), false);
@@ -7739,31 +7742,26 @@ public class MainActivity extends Activity {
             if (!base.startsWith("http")) { toast("先填服务地址"); return; }
             prefs.edit().putString("online_svc_url", base).apply();
             svcStatus.setText("正在连接…");
-            String b2 = base;
+            String cfgUrl = Online.serviceConfigUrl(base);
+            svcStatus.setText("正在连接 " + cfgUrl + " …");
             pool.execute(() -> {
-                String[] paths = {"/config", "/sites", "/"};
-                StringBuilder tried = new StringBuilder();
-                for (String path : paths) {
-                    try {
-                        String body = httpGetText(b2 + path);
-                        List<Online.Site> sites = Online.parseTvBoxConfig(body);
-                        String head = body.length() > 120
-                                ? body.substring(0, 120) + "…" : body;
-                        ui.post(() -> {
-                            if (!sites.isEmpty()) {
-                                onlineSites = sites;
-                                toast("服务返回 " + sites.size() + " 个源");
-                                showOnline();
-                            } else svcStatus.setText("服务通了（" + path + "），但返回不是"
-                                    + "TVBox 配置格式，无法列源。返回开头：" + head);
-                        });
-                        return;
-                    } catch (Exception e) {
-                        tried.append(path).append("→").append(e.getMessage()).append("；");
-                    }
+                try {
+                    String body = httpGetText(cfgUrl);
+                    List<Online.Site> sites = Online.parseTvBoxConfig(body);
+                    ui.post(() -> {
+                        if (!sites.isEmpty()) {
+                            onlineSites = sites;
+                            toast("服务返回 " + sites.size() + " 个源");
+                            showOnline();
+                        } else svcStatus.setText("服务通了，但返回不是 TVBox 配置格式，"
+                                + "没解析出源。返回开头："
+                                + (body.length() > 120 ? body.substring(0, 120) + "…" : body));
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> svcStatus.setText("连不上服务（" + e.getMessage()
+                            + "）：先确认 drpy-node 已开启，盒子与手机同 WiFi、"
+                            + "地址用手机局域网 IP"));
                 }
-                ui.post(() -> svcStatus.setText("连不上：" + tried
-                        + "确认服务在跑、手机/盒子与服务同网"));
             });
         });
         svc.addView(probe);
@@ -7782,8 +7780,8 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 String body = httpGetText(url);
-                Online.Page pg = s.type == 1
-                        ? Online.parseMacJson(body) : Online.parseMacXml(body);
+                Online.Page pg = s.type == 0
+                        ? Online.parseMacXml(body) : Online.parseMacJson(body);
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
                     if (!pg.cats.isEmpty()) onlineCats = pg.cats;
@@ -7793,7 +7791,9 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
-                    toast("加载失败：" + e.getMessage());
+                    toast(s.type == 4
+                            ? "连不上服务源（" + e.getMessage() + "）：先开 drpy-node 再试"
+                            : "加载失败：" + e.getMessage());
                     showOnlineSite(new Online.Page());
                 });
             }
@@ -7947,8 +7947,8 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 String body = httpGetText(Online.detailUrl(s, vod.id));
-                Online.Page pg = s.type == 1
-                        ? Online.parseMacJson(body) : Online.parseMacXml(body);
+                Online.Page pg = s.type == 0
+                        ? Online.parseMacXml(body) : Online.parseMacJson(body);
                 ui.post(() -> {
                     if (gen != onlineGen) return;
                     if (pg.vods.isEmpty()) { toast("详情为空"); return; }
@@ -8036,10 +8036,39 @@ public class MainActivity extends Activity {
     }
 
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        if (s.type == 4 && !Online.isDirectPlayable(ep.url)) {
+            toast("正在向服务要播放地址…");
+            int gen = ++onlineGen;
+            pool.execute(() -> {
+                try {
+                    String body = httpGetText(Online.playUrl(s, line.name, ep.url));
+                    Online.PlayResult r = Online.parsePlayResult(body);
+                    ui.post(() -> {
+                        if (gen != onlineGen) return;
+                        if (r.url.isEmpty()) { toast("服务没给出播放地址"); return; }
+                        if (!Online.isDirectPlayable(r.url)) {
+                            toast("服务返回的不是直链（需解析），暂播不了"); return;
+                        }
+                        onlinePlayHeaders = r.header;
+                        Online.Episode real = new Online.Episode();
+                        real.name = ep.name; real.url = r.url;
+                        playOnlineDirect(s, vod, line, real);
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> { if (gen == onlineGen)
+                        toast("要播放地址失败（" + e.getMessage() + "）：先开 drpy-node 再试"); });
+                }
+            });
+            return;
+        }
         if (!Online.isDirectPlayable(ep.url)) {
             toast("这个地址不是直链（需解析），暂播不了：" + ep.url);
             return;
         }
+        onlinePlayHeaders = null;
+        playOnlineDirect(s, vod, line, ep);
+    }
+    void playOnlineDirect(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
         Core.Item it = new Core.Item();
         it.title = vod.name;
         it.videoUrl = ep.url;
