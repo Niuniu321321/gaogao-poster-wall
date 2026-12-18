@@ -195,7 +195,7 @@ public class Online {
     public static class Cat { public String id = "", name = ""; }
     public static class Vod {
         public String id = "", name = "", pic = "", remarks = "", year = "";
-        public String typeName = "", actor = "", director = "", content = "";
+        public String typeName = "", actor = "", director = "", content = "", score = "";
         public String playFrom = "", playUrl = "";
     }
     public static class Episode { public String name = "", url = ""; }
@@ -330,6 +330,7 @@ public class Online {
         v.typeName = str(m, "type_name");
         v.actor = str(m, "vod_actor");
         v.director = str(m, "vod_director");
+        v.score = str(m, "vod_score");
         v.content = stripHtml(str(m, "vod_content"));
         if (v.content.isEmpty()) v.content = stripHtml(str(m, "vod_blurb"));
         v.playFrom = str(m, "vod_play_from");
@@ -411,6 +412,7 @@ public class Online {
             v.typeName = xmlTag(x, "type");
             v.actor = xmlTag(x, "actor");
             v.director = xmlTag(x, "director");
+            v.score = xmlTag(x, "score");
             v.content = stripHtml(xmlTag(x, "des"));
             StringBuilder from = new StringBuilder(), urls = new StringBuilder();
             Matcher dm = Pattern.compile("(?is)<dd\\s+flag=\"([^\"]*)\"[^>]*>(.*?)</dd>").matcher(x);
@@ -590,6 +592,55 @@ public class Online {
             if (v.startsWith("http")) return v;
         }
         return "";
+    }
+    // ---------- vod_pic resolution ----------
+    public static class Pic {
+        public String url = "";
+        public Map<String, String> header = new LinkedHashMap<>();
+    }
+    /** scheme://host[:port]/ of an absolute url, else "". */
+    public static String origin(String url) {
+        if (url == null) return "";
+        int i = url.indexOf("://");
+        if (i < 0) return "";
+        int j = url.indexOf('/', i + 3);
+        return (j < 0 ? url : url.substring(0, j)) + "/";
+    }
+    /**
+     * Normalise a vod_pic value into a fetchable absolute url + headers.
+     * Sources variously return: absolute urls, protocol-relative //host/x,
+     * root-relative /x, plain relative x.jpg (against the site api), and
+     * CatVod-style "url@{\"Referer\":\"...\"}" with anti-hotlink headers.
+     * Spaces are percent-encoded (HttpURLConnection rejects raw spaces).
+     */
+    public static Pic resolvePic(String pic, String siteApi) {
+        Pic p = new Pic();
+        if (pic == null) return p;
+        String u = pic.trim().replace("\\", "/");
+        int at = u.indexOf("@{");
+        if (at > 0) {
+            Map<String, Object> hm = asMap(parseJson(u.substring(at + 1)));
+            if (hm != null) {
+                Map<String, String> raw = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : hm.entrySet())
+                    if (e.getValue() != null)
+                        raw.put(e.getKey(), String.valueOf(e.getValue()));
+                p.header = mergeHeaders(null, raw);
+            }
+            u = u.substring(0, at).trim();
+        }
+        if (u.startsWith("//")) {
+            String scheme = "https";
+            if (siteApi != null && siteApi.startsWith("http://")) scheme = "http";
+            u = scheme + ":" + u;
+        } else if (!u.startsWith("http://") && !u.startsWith("https://")) {
+            String base = origin(siteApi);
+            if (!base.isEmpty() && !u.isEmpty())
+                u = u.startsWith("/") ? base + u.substring(1) : base + u;
+            else u = "";
+        }
+        p.url = u.replace(" ", "%20");
+        return p;
     }
     public static boolean isDirectPlayable(String url) {
         if (url == null) return false;

@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.6.4";
+    static final String APP_VERSION = "0.6.6";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -140,6 +140,11 @@ public class MainActivity extends Activity {
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
+    // Online result cache (v0.6.6): memory + disk, short TTL, so going
+    // back to a category/detail does not refetch from a slow source.
+    final Map<String, Object[]> onlineCache = new HashMap<>(); // key -> {body, atMs}
+    long onlineLoadStart = 0;
+    TextView onlineLoadTv;
     int srcExpanded = -1; // which source card is expanded (-1 = all folded)
     Map<String, String> srcTestMsg = new HashMap<>();
     Map<String, Integer> srcTestColor = new HashMap<>();
@@ -5270,6 +5275,7 @@ public class MainActivity extends Activity {
                 if (b != null) return b;
             }
         } catch (Exception ignored) {}
+        boolean online = it.srcId != null && it.srcId.startsWith("online");
         for (int attempt = 0; attempt < 2; attempt++) {
             int code = -1;
             try {
@@ -5280,6 +5286,26 @@ public class MainActivity extends Activity {
                 }
                 HttpURLConnection c = conn(it.posterUrl, "GET", authFor(it));
                 c.setConnectTimeout(6000); c.setReadTimeout(12000);
+                if (online) {
+                    // Anti-hotlink CDNs 403 the default Java UA / missing
+                    // Referer. Browser UA + source-supplied headers first;
+                    // retry with the pic's own origin as Referer.
+                    c.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+                            + "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36");
+                    boolean hasRef = false;
+                    if (it.posterHeaders != null)
+                        for (Map.Entry<String, String> e : it.posterHeaders.entrySet()) {
+                            c.setRequestProperty(e.getKey(), e.getValue());
+                            if (e.getKey().equalsIgnoreCase("referer")) hasRef = true;
+                        }
+                    if (!hasRef) {
+                        String ref = attempt == 0 && it.posterReferer != null
+                                && !it.posterReferer.isEmpty()
+                                ? it.posterReferer : Online.origin(it.posterUrl);
+                        if (!ref.isEmpty()) c.setRequestProperty("Referer", ref);
+                    }
+                }
                 code = c.getResponseCode();
                 if (code == 200) {
                     byte[] data = readBytes(c.getInputStream(), 16_000_000);
@@ -5300,6 +5326,13 @@ public class MainActivity extends Activity {
                 catch (InterruptedException ignored) {}
             }
         }
+        // Network failed: the other cached size (list 360 <-> detail 900)
+        // still beats a placeholder.
+        try {
+            File alt = new File(getCacheDir(),
+                    "p_" + md5(it.posterUrl + "|" + (maxW > 360 ? 360 : 900)));
+            if (alt.exists()) return decodeFileSampled(alt, maxW);
+        } catch (Exception ignored) {}
         return null;
     }
     // Bounds-first sampled decode: a huge poster.jpg no longer decodes at
@@ -5734,11 +5767,10 @@ public class MainActivity extends Activity {
         // Plot card
         LinearLayout plotCard = cardBox();
         TextView plotT = sectionTitle("简介"); plotT.setPadding(dp(2), 0, 0, dp(8)); plotCard.addView(plotT);
-        TextView plotTv = tv(it.plot.isEmpty()
-                ? (it.demo ? "暂无简介" : "正在读取简介…") : it.plot, T_BODY, TXT);
-        plotTv.setLineSpacing(dp(5), 1.15f);
+        PlotFold plotFold = addPlotFold(plotCard, it.plot.isEmpty()
+                ? (it.demo ? "暂无简介" : "正在读取简介…") : it.plot, 0);
+        TextView plotTv = plotFold.tv;
         plotTv.setTag(it.videoUrl);
-        plotCard.addView(plotTv);
         TextView diagTv = tv("", T_CAPTION, SUB);
         diagTv.setLineSpacing(dp(3), 1.1f);
         diagTv.setPadding(0, dp(8), 0, 0);
@@ -5770,14 +5802,14 @@ public class MainActivity extends Activity {
         if (rowC != null) root.addView(rowC);
         // Old library entries may lack plot/actors: backfill from .nfo once.
         if (!it.demo && (it.plot.isEmpty() || !it.nfoChecked))
-            fetchPlot(it, plotTv, diagTv, t, meta, chipsBox);
+            fetchPlot(it, plotFold, diagTv, t, meta, chipsBox);
         setContentView(sv);
         if (isTv()) bPlay.post(() -> bPlay.requestFocus());
     }
     // Plot missing from the index: PROPFIND the video's folder, GET every
     // .nfo in it (then recorded/<video>.nfo/movie.nfo fallbacks), cache hit.
     // On failure show a one-line diagnosis so a screenshot pinpoints why.
-    void fetchPlot(Core.Item it, TextView plotTv, TextView diagTv,
+    void fetchPlot(Core.Item it, PlotFold plotFold, TextView diagTv,
                    TextView titleTv, TextView metaTv, LinearLayout chipsBox) {
         pool.execute(() -> {
             String auth = authFor(it);
@@ -5890,8 +5922,8 @@ public class MainActivity extends Activity {
                 if (it.year.isEmpty() && !tmp.year.isEmpty()) it.year = tmp.year;
                 if (hit != null) it.nfoUrl = hit;
                 if (!demoMode) saveIndex();
-                if (it.videoUrl.equals(plotTv.getTag())) {
-                    plotTv.setText(it.plot.isEmpty() ? "暂无简介" : it.plot);
+                if (it.videoUrl.equals(plotFold.tv.getTag())) {
+                    plotFold.setText(it.plot.isEmpty() ? "暂无简介" : it.plot);
                     diagTv.setText(diagText);
                     diagTv.setVisibility(it.plot.isEmpty() ? View.VISIBLE : View.GONE);
                     titleTv.setText(it.title);
@@ -6264,46 +6296,19 @@ public class MainActivity extends Activity {
     }
     // Loading card: wide enough for the full status line, placed clear
     // of the disc (right of it in landscape, below it in portrait).
+    // Loading card: truly centred (Gravity.CENTER, no margins) in both
+    // orientations; the disc lives inside the card above the text, so
+    // nothing overlaps and nothing drifts right in landscape.
     FrameLayout.LayoutParams loadingLayoutParams() {
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        boolean portrait = getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_PORTRAIT;
-        int w = Math.min(dp(340), dm.widthPixels - dp(48));
-        if (portrait) {
-            // Directly below the disc as one group, clamped clear of
-            // the bottom controls (~120dp card + 150dp reserve).
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2,
-                    Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-            int topMargin = discCenterY() + discSizePx() / 2 + dp(24);
-            topMargin = Math.min(topMargin, dm.heightPixels - dp(270));
-            lp.setMargins(dp(24), Math.max(dp(120), topMargin), dp(24), 0);
-            return lp;
-        }
-        // Below the centred disc, clear of the bottom controls/subtitle.
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2,
-                Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        int topMargin = discCenterY() + discSizePx() / 2 + dp(16);
-        topMargin = Math.min(topMargin, dm.heightPixels - dp(190));
-        lp.setMargins(dp(24), Math.max(dp(84), topMargin), dp(24), 0);
-        return lp;
+        return new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
     }
-    // Disc diameter: ~42% of the short screen side, capped, never huge.
     int discSizePx() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
         return Math.max(dp(84), Math.min(dp(118), (int) (shortSide * 0.30f)));
     }
-    // Disc sits left-of-centre in landscape, centred in portrait,
-    // vertically centred (slightly low) between title and controls.
     FrameLayout.LayoutParams discLayoutParams() {
-        boolean portrait = getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_PORTRAIT;
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
-                Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        int topMargin = Math.max(dp(portrait ? 104 : 84),
-                discCenterY() - discSizePx() / 2);
-        lp.setMargins(0, topMargin, 0, 0);
-        return lp;
+        return new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
     }
     Bitmap plainDisc() {
         Bitmap b = Bitmap.createBitmap(360, 360, Bitmap.Config.ARGB_8888);
@@ -6581,6 +6586,7 @@ public class MainActivity extends Activity {
         loadTv.setGravity(Gravity.CENTER);
         loadTv.setLineSpacing(dp(4), 1.15f);
         loadTv.setPadding(0, dp(12), 0, 0);
+        loadTv.setMaxWidth(dp(300));
         loadBox.addView(loadTv);
         LinearLayout loadBtnRow = new LinearLayout(this);
         loadBtnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -6638,7 +6644,14 @@ public class MainActivity extends Activity {
         ((LinearLayout) discCol).addView(discWrap,
                 new LinearLayout.LayoutParams(discPx, discPx));
         discPortrait = false;
-        root.addView(discCol, discLayoutParams());
+        // Disc inside the loading card, above spinner+text: one centred
+        // group, no overlap in either orientation.
+        LinearLayout.LayoutParams discLp =
+                new LinearLayout.LayoutParams(discPx, discPx);
+        discLp.gravity = Gravity.CENTER_HORIZONTAL;
+        discLp.setMargins(0, 0, 0, dp(10));
+        discCol.setLayoutParams(discLp);
+        loadBox.addView(discCol, 0);
         // No poster -> plain grooved disc face (no text spinning sideways).
         if (!it.demo && it.posterUrl.isEmpty()) discIv.setImageBitmap(plainDisc());
         else loadPoster(it, discIv, 360, true);
@@ -7794,7 +7807,7 @@ public class MainActivity extends Activity {
                 b.setPadding(dp(14), dp(4), dp(14), dp(4));
                 b.setOnClickListener(v -> {
                     onlineSite = s; onlineCatId = ""; onlineKeyword = "";
-                    onlinePage = 1; onlineCats = new ArrayList<>();
+                    onlinePage = 1; onlineCats = recallCats(s);
                     showOnlineSite(null);
                     fetchOnlineList();
                 });
@@ -7831,7 +7844,7 @@ public class MainActivity extends Activity {
                 if (s.supported()) {
                     b.setOnClickListener(v -> {
                         onlineSite = s; onlineCatId = ""; onlineKeyword = "";
-                        onlinePage = 1; onlineCats = new ArrayList<>();
+                        onlinePage = 1; onlineCats = recallCats(s);
                         showOnlineSite(null);
                         fetchOnlineList();
                     });
@@ -7892,39 +7905,124 @@ public class MainActivity extends Activity {
         setContentView(withNav(onlineScroll(root), 4));
     }
 
-    void fetchOnlineList() {
+    static final long ONLINE_TTL_LIST = 10 * 60_000L;
+    static final long ONLINE_TTL_DETAIL = 30 * 60_000L;
+    String onlineCacheGet(String key, long ttl) {
+        synchronized (onlineCache) {
+            Object[] e = onlineCache.get(key);
+            if (e != null && System.currentTimeMillis() - (Long) e[1] < ttl)
+                return (String) e[0];
+        }
+        try {
+            File f = new File(getCacheDir(), "online_" + md5(key));
+            if (f.exists() && System.currentTimeMillis() - f.lastModified() < ttl) {
+                String body = new String(java.nio.file.Files.readAllBytes(
+                        f.toPath()), StandardCharsets.UTF_8);
+                synchronized (onlineCache) {
+                    onlineCache.put(key, new Object[]{body, f.lastModified()});
+                }
+                return body;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+    void onlineCachePut(String key, String body) {
+        if (body == null || body.isEmpty()) return;
+        synchronized (onlineCache) {
+            if (onlineCache.size() > 60) onlineCache.clear();
+            onlineCache.put(key, new Object[]{body, System.currentTimeMillis()});
+        }
+        try {
+            File f = new File(getCacheDir(), "online_" + md5(key));
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(body.getBytes(StandardCharsets.UTF_8)); fos.close();
+        } catch (Exception ignored) {}
+    }
+    void onlineCacheDrop(String key) {
+        synchronized (onlineCache) { onlineCache.remove(key); }
+        try { new File(getCacheDir(), "online_" + md5(key)).delete(); }
+        catch (Exception ignored) {}
+    }
+    String onlineListKey(Online.Site s) {
+        return s.api + "|list|" + onlineKeyword + "|" + onlineCatId + "|" + onlinePage;
+    }
+    Online.Page parseOnlineBody(Online.Site s, String body) {
+        return s.type == 0 && !s.isPy()
+                ? Online.parseMacXml(body) : Online.parseMacJson(body);
+    }
+    void rememberCats(Online.Site s, List<Online.Cat> cats) {
+        if (cats == null || cats.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        for (Online.Cat c : cats)
+            sb.append(c.id).append('\t').append(c.name).append('\n');
+        prefs.edit().putString("cats_" + md5(s.api), sb.toString()).apply();
+    }
+    List<Online.Cat> recallCats(Online.Site s) {
+        List<Online.Cat> out = new ArrayList<>();
+        String raw = prefs.getString("cats_" + md5(s.api), "");
+        for (String ln : raw.split("\n")) {
+            int t = ln.indexOf('\t');
+            if (t > 0) {
+                Online.Cat c = new Online.Cat();
+                c.id = ln.substring(0, t); c.name = ln.substring(t + 1);
+                out.add(c);
+            }
+        }
+        return out;
+    }
+    static class FetchRes { Online.Page pg; String body = ""; }
+
+    void fetchOnlineList() { fetchOnlineList(false); }
+    void fetchOnlineList(boolean force) {
         Online.Site s = onlineSite;
         if (s == null) return;
+        final String key = onlineListKey(s);
+        if (force) onlineCacheDrop(key);
+        String cached = force ? null : onlineCacheGet(key, ONLINE_TTL_LIST);
+        if (cached != null) {
+            onlineGen++;
+            Online.Page pg = parseOnlineBody(s, cached);
+            if (!pg.cats.isEmpty()) { onlineCats = pg.cats; rememberCats(s, pg.cats); }
+            onlinePageCount = Math.max(1, pg.pageCount);
+            showOnlineSite(pg);
+            return;
+        }
         int gen = ++onlineGen;
+        onlineLoadStart = System.currentTimeMillis();
         String url = onlineKeyword.isEmpty()
                 ? Online.listUrl(s, onlineCatId, onlinePage)
                 : Online.searchUrl(s, onlineKeyword, onlinePage);
         pool.execute(() -> {
             try {
-                Online.Page pg;
+                FetchRes r = new FetchRes();
                 if (s.isPy()) {
-                    pg = fetchPyList(s);
+                    r = fetchPyList(s);
                 } else {
-                    String body = httpGetText(url);
-                    pg = s.type == 0
-                            ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                    r.body = httpGetText(url);
+                    r.pg = parseOnlineBody(s, r.body);
                 }
+                onlineCachePut(key, r.body);
+                Online.Page pg = r.pg;
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
-                    if (!pg.cats.isEmpty()) onlineCats = pg.cats;
+                    if (!pg.cats.isEmpty()) {
+                        onlineCats = pg.cats; rememberCats(s, pg.cats);
+                    }
                     onlinePageCount = Math.max(1, pg.pageCount);
                     showOnlineSite(pg);
+                    prefetchNextCat(s);
                 });
             } catch (Exception e) {
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
                     if (s.isPy()) {
-                        // Toast truncates long errors (module name lost);
-                        // dialog shows the full message.
                         new AlertDialog.Builder(this)
                                 .setTitle("py 源加载失败")
                                 .setMessage(String.valueOf(e.getMessage()))
-                                .setPositiveButton("知道了", null)
+                                .setPositiveButton("重试", (d, w) -> {
+                                    showOnlineSite(null); fetchOnlineList(true);
+                                })
+                                .setNegativeButton("知道了", null)
                                 .show();
                     } else {
                         toast(s.type == 4
@@ -7936,28 +8034,67 @@ public class MainActivity extends Activity {
             }
         });
     }
+    /** Warm the next category's first page into cache (one, delayed, only
+     *  while still browsing this site) so tapping it feels instant. */
+    void prefetchNextCat(Online.Site s) {
+        if (!onlineKeyword.isEmpty() || onlineCats.size() < 2) return;
+        int idx = -1;
+        for (int i = 0; i < onlineCats.size(); i++)
+            if (onlineCats.get(i).id.equals(onlineCatId)) idx = i;
+        final Online.Cat next = onlineCats.get((idx + 1) % onlineCats.size());
+        if (next.id.equals(onlineCatId)) return;
+        final String key = s.api + "|list||" + next.id + "|1";
+        if (onlineCacheGet(key, ONLINE_TTL_LIST) != null) return;
+        ui.postDelayed(() -> {
+            if (onlineSite != s || onlineState != 1) return;
+            pool.execute(() -> {
+                try {
+                    String body;
+                    if (s.isPy()) {
+                        body = PySpider.call(this, s, "category",
+                                "{\"tid\":" + org.json.JSONObject.quote(next.id)
+                                        + ",\"pg\":1}");
+                    } else {
+                        body = httpGetText(Online.listUrl(s, next.id, 1));
+                    }
+                    onlineCachePut(key, body);
+                } catch (Exception ignored) {}
+            });
+        }, 3000);
+    }
 
-    Online.Page fetchPyList(Online.Site s) throws Exception {
+    FetchRes fetchPyList(Online.Site s) throws Exception {
+        FetchRes r = new FetchRes();
         if (!onlineKeyword.isEmpty()) {
-            String body = PySpider.call(this, s, "search",
+            r.body = PySpider.call(this, s, "search",
                     "{\"key\":" + org.json.JSONObject.quote(onlineKeyword)
                             + ",\"pg\":" + onlinePage + "}");
-            return Online.parseMacJson(body);
+            r.pg = Online.parseMacJson(r.body);
+            return r;
         }
         if (onlineCatId.isEmpty() && onlinePage <= 1) {
-            String body = PySpider.call(this, s, "home", "{}");
-            Online.Page pg = Online.parseMacJson(body);
-            if (!pg.vods.isEmpty() || pg.cats.isEmpty()) return pg;
-            // Home gave categories only: load first category as the wall.
-            onlineCatId = pg.cats.get(0).id;
-            Online.Page first = fetchPyList(s);
-            first.cats = pg.cats;
+            // Known categories (remembered from last visit): skip the home
+            // call entirely and fetch the first category straight away --
+            // one serial py round-trip instead of two.
+            if (!onlineCats.isEmpty()) {
+                onlineCatId = onlineCats.get(0).id;
+                r = fetchPyList(s);
+                r.pg.cats = onlineCats;
+                return r;
+            }
+            r.body = PySpider.call(this, s, "home", "{}");
+            r.pg = Online.parseMacJson(r.body);
+            if (!r.pg.vods.isEmpty() || r.pg.cats.isEmpty()) return r;
+            onlineCatId = r.pg.cats.get(0).id;
+            FetchRes first = fetchPyList(s);
+            first.pg.cats = r.pg.cats;
             return first;
         }
-        String body = PySpider.call(this, s, "category",
+        r.body = PySpider.call(this, s, "category",
                 "{\"tid\":" + org.json.JSONObject.quote(onlineCatId)
                         + ",\"pg\":" + onlinePage + "}");
-        return Online.parseMacJson(body);
+        r.pg = Online.parseMacJson(r.body);
+        return r;
     }
 
     void showOnlineSite(Online.Page pg) {
@@ -8016,17 +8153,69 @@ public class MainActivity extends Activity {
             root.addView(hsv);
         }
 
+        if (pg != null) onlineLoadTv = null;
         if (pg == null) {
-            TextView loading = tv("正在加载…", T_BODY, SUB);
-            loading.setGravity(Gravity.CENTER);
-            loading.setPadding(0, dp(40), 0, dp(40));
-            root.addView(loading);
+            // Skeleton wall + waited-seconds ticker while the source thinks.
+            onlineLoadTv = tv("正在加载…", T_BODY, SUB);
+            onlineLoadTv.setGravity(Gravity.CENTER);
+            onlineLoadTv.setPadding(0, dp(18), 0, dp(10));
+            root.addView(onlineLoadTv);
+            final TextView tickTv = onlineLoadTv;
+            final long t0 = System.currentTimeMillis();
+            Runnable tick = new Runnable() {
+                public void run() {
+                    // Stop once this skeleton leaves the screen (result shown).
+                    if (onlineLoadTv != tickTv || !tickTv.isAttachedToWindow())
+                        return;
+                    long sec = (System.currentTimeMillis() - t0) / 1000;
+                    tickTv.setText("正在加载… 已等待 " + sec + " 秒"
+                            + (sec >= 20 ? "（源比较慢，再等等或换个源）" : ""));
+                    ui.postDelayed(this, 1000);
+                }
+            };
+            ui.post(tick);
+            int cols = isTv() ? 6 : 3;
+            for (int i = 0; i < 2; i++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = 0; j < cols; j++) {
+                    LinearLayout sk = new LinearLayout(this);
+                    sk.setOrientation(LinearLayout.VERTICAL);
+                    sk.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
+                    sk.setPadding(dp(6), dp(6), dp(6), dp(6));
+                    View ph = new View(this);
+                    ph.setBackground(roundBg(CARD2, R_POSTER));
+                    ph.setLayoutParams(new LinearLayout.LayoutParams(
+                            -1, dp(isTv() ? 210 : 150)));
+                    sk.addView(ph);
+                    View bar = new View(this);
+                    bar.setBackground(roundBg(CARD2, 4));
+                    LinearLayout.LayoutParams barLp =
+                            new LinearLayout.LayoutParams(-1, dp(12));
+                    barLp.setMargins(0, dp(8), dp(24), dp(4));
+                    bar.setLayoutParams(barLp);
+                    sk.addView(bar);
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(0, -2, 1);
+                    lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                    row.addView(sk, lp);
+                }
+                root.addView(row);
+            }
         } else if (pg.vods.isEmpty()) {
             TextView empty = tv("这里没有片子（或源返回为空）"
                     + (pg.diag.isEmpty() ? "" : "\n" + pg.diag), T_BODY, SUB);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, dp(40), 0, dp(40));
+            empty.setPadding(0, dp(40), 0, dp(12));
             root.addView(empty);
+            LinearLayout retryRow = new LinearLayout(this);
+            retryRow.setGravity(Gravity.CENTER);
+            Button retry = btnPrimary("重新加载");
+            retry.setOnClickListener(v -> {
+                showOnlineSite(null); fetchOnlineList(true);
+            });
+            retryRow.addView(retry);
+            root.addView(retryRow);
         } else {
             int cols = isTv() ? 6 : 3;
             for (int i = 0; i < pg.vods.size(); i += cols) {
@@ -8066,10 +8255,50 @@ public class MainActivity extends Activity {
         setContentView(withNav(onlineScroll(root), 4));
     }
 
+    /** Resolve vod_pic (relative / protocol-relative / @headers) onto an
+     *  item so list and detail share one cache key + anti-hotlink headers. */
+    void applyOnlinePic(Core.Item it, Online.Site s, Online.Vod vod) {
+        Online.Pic p = Online.resolvePic(vod.pic, s.api);
+        it.posterUrl = p.url;
+        it.posterHeaders = p.header.isEmpty() ? null : p.header;
+        it.posterReferer = Online.origin(s.api);
+    }
+    // Long synopsis: 3 lines + expand/collapse, same on local & online detail.
+    static class PlotFold {
+        TextView tv; Button btn; boolean expanded;
+        void setText(String s) {
+            tv.setText(s);
+            boolean longText = s != null && (s.length() > 120
+                    || s.split("\n", -1).length > 3);
+            btn.setVisibility(longText ? View.VISIBLE : View.GONE);
+            if (!longText) expanded = false;
+            apply();
+        }
+        void apply() {
+            tv.setMaxLines(expanded ? Integer.MAX_VALUE : 3);
+            tv.setEllipsize(expanded ? null
+                    : android.text.TextUtils.TruncateAt.END);
+            btn.setText(expanded ? "收起简介" : "展开全文");
+        }
+    }
+    PlotFold addPlotFold(LinearLayout parent, String text, int padTopDp) {
+        PlotFold f = new PlotFold();
+        f.tv = tv("", T_BODY, TXT);
+        f.tv.setPadding(dp(4), dp(padTopDp), dp(4), dp(2));
+        f.tv.setLineSpacing(dp(4), 1.15f);
+        parent.addView(f.tv);
+        f.btn = btn("展开全文");
+        f.btn.setOnClickListener(v -> { f.expanded = !f.expanded; f.apply(); });
+        LinearLayout row = new LinearLayout(this);
+        row.addView(f.btn);
+        parent.addView(row);
+        f.setText(text);
+        return f;
+    }
     View onlineCard(Online.Site s, Online.Vod vod) {
         Core.Item it = new Core.Item();
         it.title = vod.name;
-        it.posterUrl = vod.pic;
+        applyOnlinePic(it, s, vod);
         it.year = vod.year;
         it.category = vod.typeName.isEmpty() ? s.name : vod.typeName;
         it.srcId = "online:" + s.key;
@@ -8104,25 +8333,38 @@ public class MainActivity extends Activity {
 
     void fetchOnlineDetail(Online.Site s, Online.Vod vod) {
         if (!vod.playUrl.isEmpty()) { showOnlineDetail(s, vod); return; }
+        final String dKey = s.api + "|detail|" + vod.id;
+        String cachedDetail = onlineCacheGet(dKey, ONLINE_TTL_DETAIL);
+        if (cachedDetail != null) {
+            Online.Page pg = parseOnlineBody(s, cachedDetail);
+            if (!pg.vods.isEmpty()) {
+                Online.Vod full = pg.vods.get(0);
+                if (!vod.pic.isEmpty()) full.pic = vod.pic;
+                showOnlineDetail(s, full);
+                return;
+            }
+        }
         toast("正在加载详情…");
         int gen = ++onlineGen;
         pool.execute(() -> {
             try {
-                Online.Page pg;
+                String body;
                 if (s.isPy()) {
-                    String body = PySpider.call(this, s, "detail",
+                    body = PySpider.call(this, s, "detail",
                             "{\"id\":" + org.json.JSONObject.quote(vod.id) + "}");
-                    pg = Online.parseMacJson(body);
                 } else {
-                    String body = httpGetText(Online.detailUrl(s, vod.id));
-                    pg = s.type == 0
-                            ? Online.parseMacXml(body) : Online.parseMacJson(body);
+                    body = httpGetText(Online.detailUrl(s, vod.id));
                 }
+                onlineCachePut(dKey, body);
+                Online.Page pg = parseOnlineBody(s, body);
                 ui.post(() -> {
                     if (gen != onlineGen) return;
                     if (pg.vods.isEmpty()) { toast("详情为空"); return; }
                     Online.Vod full = pg.vods.get(0);
-                    if (full.pic.isEmpty()) full.pic = vod.pic;
+                    // Prefer the list pic: already in the shared cache, so
+                    // the detail poster shows instantly; detail pic only
+                    // fills in when the list had none.
+                    if (!vod.pic.isEmpty()) full.pic = vod.pic;
                     showOnlineDetail(s, full);
                 });
             } catch (Exception e) {
@@ -8133,76 +8375,142 @@ public class MainActivity extends Activity {
     }
 
     void showOnlineDetail(Online.Site s, Online.Vod vod) {
+        showOnlineDetail(s, vod, 0);
+    }
+    /** Online detail, mainstream-player layout: compact poster+meta header,
+     *  prominent play button, folded synopsis, line capsules switching the
+     *  episode grid below. */
+    void showOnlineDetail(Online.Site s, Online.Vod vod, int lineIdx) {
         onlineState = 2;
         stopVideo();
+        List<Online.Line> lines = Online.parsePlayLines(vod.playFrom, vod.playUrl);
+        final int sel = lines.isEmpty() ? 0
+                : Math.max(0, Math.min(lineIdx, lines.size() - 1));
         LinearLayout root = col();
         Button back = btn("‹ 返回列表");
         back.setOnClickListener(v -> showOnlineSite(null));
         LinearLayout backRow = new LinearLayout(this);
         backRow.addView(back);
         root.addView(backRow);
+        // Header: poster left, title/meta right.
         Core.Item it = new Core.Item();
-        it.title = vod.name; it.posterUrl = vod.pic; it.year = vod.year;
+        it.title = vod.name; applyOnlinePic(it, s, vod); it.year = vod.year;
         it.category = vod.typeName; it.srcId = "online:" + s.key; it.srcName = s.name;
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setPadding(0, dp(6), 0, dp(2));
         ImageView iv = new ImageView(this);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         iv.setBackground(strokeBg(CARD, CARD_LINE, R_CARD));
-        int w = Math.min(dp(560),
-                getResources().getDisplayMetrics().widthPixels - dp(padDp() * 2));
-        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
-                w, Core.detailPosterHeight(w, 0, 0));
-        ivLp.gravity = Gravity.CENTER_HORIZONTAL;
-        ivLp.setMargins(0, dp(8), 0, dp(4));
+        int pw = dp(isTv() ? 150 : 118);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(pw, pw * 3 / 2);
         iv.setLayoutParams(ivLp);
         roundClip(iv, R_CARD);
-        loadPoster(it, iv, 900, false, w);
-        root.addView(iv);
+        loadPoster(it, iv); // 360 = same cache entry as the list card
+        head.addView(iv);
+        LinearLayout metaCol = new LinearLayout(this);
+        metaCol.setOrientation(LinearLayout.VERTICAL);
+        metaCol.setPadding(dp(14), dp(2), 0, 0);
         TextView t = tv(vod.name, T_TITLE, TXT);
         t.getPaint().setFakeBoldText(true);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(8), dp(10), dp(8), dp(6));
-        root.addView(t);
+        t.setMaxLines(2);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        metaCol.addView(t);
         StringBuilder meta = new StringBuilder();
-        if (!vod.year.isEmpty()) meta.append(vod.year);
-        if (!vod.typeName.isEmpty()) meta.append(meta.length() > 0 ? " · " : "").append(vod.typeName);
-        if (!vod.remarks.isEmpty()) meta.append(meta.length() > 0 ? " · " : "").append(vod.remarks);
-        if (!vod.actor.isEmpty()) meta.append("\n演员：").append(vod.actor);
-        if (!vod.director.isEmpty()) meta.append("\n导演：").append(vod.director);
-        TextView metaTv = tv(meta.toString(), T_BODY, SUB);
-        metaTv.setGravity(Gravity.CENTER);
-        root.addView(metaTv);
-        if (!vod.content.isEmpty()) {
-            TextView plot = tv(vod.content, T_BODY, TXT);
-            plot.setPadding(dp(4), dp(12), dp(4), dp(4));
-            plot.setLineSpacing(dp(3), 1.15f);
-            root.addView(plot);
+        if (!vod.score.isEmpty() && !"0".equals(vod.score)
+                && !"0.0".equals(vod.score))
+            meta.append("★ ").append(vod.score);
+        if (!vod.year.isEmpty())
+            meta.append(meta.length() > 0 ? " · " : "").append(vod.year);
+        if (!vod.typeName.isEmpty())
+            meta.append(meta.length() > 0 ? " · " : "").append(vod.typeName);
+        if (!vod.remarks.isEmpty())
+            meta.append(meta.length() > 0 ? " · " : "").append(vod.remarks);
+        if (meta.length() > 0) {
+            TextView metaTv = tv(meta.toString(), T_BODY, STAR);
+            metaTv.setPadding(0, dp(6), 0, 0);
+            metaCol.addView(metaTv);
         }
-        List<Online.Line> lines = Online.parsePlayLines(vod.playFrom, vod.playUrl);
+        if (!vod.actor.isEmpty()) {
+            TextView a = tv("演员：" + vod.actor, T_SMALL, SUB);
+            a.setMaxLines(2);
+            a.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            a.setPadding(0, dp(8), 0, 0);
+            metaCol.addView(a);
+        }
+        if (!vod.director.isEmpty()) {
+            TextView d = tv("导演：" + vod.director, T_SMALL, SUB);
+            d.setMaxLines(1);
+            d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            d.setPadding(0, dp(4), 0, 0);
+            metaCol.addView(d);
+        }
+        TextView srcTv = tv("来源：" + s.name, T_CAPTION, FAINT);
+        srcTv.setPadding(0, dp(8), 0, 0);
+        metaCol.addView(srcTv);
+        head.addView(metaCol, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(head);
+        // Prominent play button: first episode of the selected line.
+        Button play = null;
+        if (!lines.isEmpty() && !lines.get(sel).episodes.isEmpty()) {
+            Online.Line cur = lines.get(sel);
+            Online.Episode first = cur.episodes.get(0);
+            play = btnPrimary("▶ 立即播放"
+                    + (cur.episodes.size() > 1 ? " · " + first.name : ""));
+            LinearLayout.LayoutParams playLp =
+                    new LinearLayout.LayoutParams(-1, dp(52));
+            playLp.setMargins(dp(3), dp(12), dp(3), dp(4));
+            play.setLayoutParams(playLp);
+            play.setOnClickListener(v -> playOnline(s, vod, cur, first));
+            root.addView(play);
+        }
+        if (!vod.content.isEmpty()) addPlotFold(root, vod.content, 10);
         if (lines.isEmpty()) {
             TextView none = tv("这个源没给出播放地址", T_BODY, SUB);
             none.setGravity(Gravity.CENTER);
             none.setPadding(0, dp(24), 0, dp(24));
             root.addView(none);
-        }
-        for (Online.Line line : lines) {
-            root.addView(sectionTitle(line.name + "（" + line.episodes.size() + " 集）"));
+        } else {
+            root.addView(sectionTitle("选集"));
+            // Line capsules, horizontally scrollable.
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout capRow = new LinearLayout(this);
+            capRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < lines.size(); i++) {
+                Online.Line line = lines.get(i);
+                Button cap = i == sel ? btnPrimary(line.name) : btn(line.name);
+                final int idx = i;
+                cap.setOnClickListener(v -> {
+                    if (idx != sel) showOnlineDetail(s, vod, idx);
+                });
+                capRow.addView(cap);
+            }
+            hsv.addView(capRow);
+            root.addView(hsv);
+            Online.Line cur = lines.get(sel);
+            TextView cnt = tv(cur.name + " · 共 " + cur.episodes.size() + " 集",
+                    T_CAPTION, FAINT);
+            cnt.setPadding(dp(4), dp(6), 0, dp(4));
+            root.addView(cnt);
             int cols = isTv() ? 8 : 4;
-            for (int i = 0; i < line.episodes.size(); i += cols) {
+            for (int i = 0; i < cur.episodes.size(); i += cols) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                for (int j = i; j < Math.min(i + cols, line.episodes.size()); j++) {
-                    Online.Episode ep = line.episodes.get(j);
+                for (int j = i; j < Math.min(i + cols, cur.episodes.size()); j++) {
+                    Online.Episode ep = cur.episodes.get(j);
                     Button b = btn(ep.name);
                     b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
-                    b.setOnClickListener(v -> playOnline(s, vod, line, ep));
+                    b.setOnClickListener(v -> playOnline(s, vod, cur, ep));
                     row.addView(b);
                 }
-                for (int j = line.episodes.size() - i; j < cols; j++)
+                for (int j = cur.episodes.size() - i; j < cols; j++)
                     row.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1));
                 root.addView(row);
             }
         }
         setContentView(withNav(onlineScroll(root), 4));
+        if (isTv() && play != null) { Button fp = play; fp.post(fp::requestFocus); }
     }
 
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
@@ -8373,7 +8681,7 @@ public class MainActivity extends Activity {
         Core.Item it = new Core.Item();
         it.title = vod.name;
         it.videoUrl = ep.url;
-        it.posterUrl = vod.pic;
+        applyOnlinePic(it, s, vod);
         it.fileName = ep.name;
         it.category = line.name;
         it.srcId = "online:" + s.key;

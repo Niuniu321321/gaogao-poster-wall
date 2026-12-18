@@ -43,6 +43,9 @@ public class Core {
     public static class Item {
         public String title = "", year = "", plot = "", category = "未分类";
         public String videoUrl = "", posterUrl = "", fileName = "", nfoUrl = "";
+        /** Anti-hotlink headers for an online poster (empty for local). */
+        public Map<String, String> posterHeaders;
+        public String posterReferer = ""; // site origin, anti-hotlink
         public String srcId = "", srcName = ""; // which WebDAV source it came from
         // .nfo extras; actors/genres are \u0001-joined lists
         public String actors = "", genres = "", rating = "", runtime = "";

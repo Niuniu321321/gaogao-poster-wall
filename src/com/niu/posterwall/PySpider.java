@@ -70,8 +70,8 @@ public class PySpider {
                 && System.currentTimeMillis() - f.lastModified() < 24L * 3600 * 1000;
         if (fresh) return f;
         HttpURLConnection c = (HttpURLConnection) new URL(site.api).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(15000);
         c.setRequestProperty("User-Agent",
                 "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
         int code = c.getResponseCode();
@@ -114,10 +114,10 @@ public class PySpider {
         };
         Future<String> fut = PY.submit(task);
         try {
-            return fut.get(90, TimeUnit.SECONDS);
+            return fut.get(45, TimeUnit.SECONDS);
         } catch (java.util.concurrent.TimeoutException e) {
             fut.cancel(false); // python thread may linger; UI must not
-            throw new Exception("py 源响应超时（90 秒），源可能失效或网络不通");
+            throw new Exception("py 源响应超时（45 秒），源可能失效或网络不通");
         } catch (java.util.concurrent.ExecutionException e) {
             Throwable cause = e.getCause();
             String msg = cause == null ? e.getMessage() : cause.getMessage();

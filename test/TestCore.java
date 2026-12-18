@@ -823,6 +823,27 @@ public class TestCore {
                 "parse response plain url");
         check(Online.parseParseResponse("{\"code\":404}").url.isEmpty(),
                 "parse response empty on failure");
+        // vod_pic resolution (v0.6.6)
+        check(Online.resolvePic("https://img.example.com/a.jpg", "https://s.example.com/api")
+                .url.equals("https://img.example.com/a.jpg"), "pic absolute kept");
+        check(Online.resolvePic("//img.example.com/a.jpg", "https://s.example.com/api")
+                .url.equals("https://img.example.com/a.jpg"), "pic protocol-relative https");
+        check(Online.resolvePic("//img.example.com/a.jpg", "http://s.example.com/api")
+                .url.equals("http://img.example.com/a.jpg"), "pic protocol-relative http");
+        check(Online.resolvePic("/upload/a.jpg", "https://s.example.com:8443/api.php")
+                .url.equals("https://s.example.com:8443/upload/a.jpg"), "pic root-relative");
+        check(Online.resolvePic("upload/a b.jpg", "https://s.example.com/api")
+                .url.equals("https://s.example.com/upload/a%20b.jpg"), "pic relative+space");
+        Online.Pic picH = Online.resolvePic(
+                "https://img.example.com/a.jpg@{\"Referer\":\"https://s.example.com/\"}",
+                "https://s.example.com/api");
+        check(picH.url.equals("https://img.example.com/a.jpg")
+                && "https://s.example.com/".equals(picH.header.get("Referer")),
+                "pic @headers parsed");
+        check(Online.resolvePic("", "https://s.example.com/api").url.isEmpty(), "pic empty");
+        check(Online.resolvePic("a.jpg", "").url.isEmpty(), "pic relative no base dropped");
+        check(Online.origin("https://h.example.com:8443/x/y").equals("https://h.example.com:8443/"),
+                "origin with port");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }
