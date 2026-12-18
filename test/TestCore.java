@@ -1,5 +1,6 @@
 import com.niu.posterwall.Core;
 import com.niu.posterwall.Online;
+import com.niu.posterwall.PlayProxy;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -753,6 +754,28 @@ public class TestCore {
                 .equals("http://127.0.0.1:5757/config/1"), "service root appends config");
         check(Online.serviceConfigUrl("http://127.0.0.1:5757/config/1")
                 .equals("http://127.0.0.1:5757/config/1"), "service config as-is");
+        // ---- play proxy playlist rewrite v0.6.2 ----
+        String pl = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n"
+                + "#EXTINF:6,\nseg1.ts\n#EXTINF:6,\nhttps://cdn2.example.com/abs.ts?tok=1\n";
+        String rw = PlayProxy.rewritePlaylist(pl, "https://cdn.example.com/a/b/index.m3u8", 12345);
+        check(rw.contains("127.0.0.1:12345/p?u=https%3A%2F%2Fcdn.example.com%2Fa%2Fb%2Fseg1.ts"),
+                "proxy rewrites relative segment");
+        check(rw.contains("URI=\"http://127.0.0.1:12345/p?u=https%3A%2F%2Fcdn.example.com%2Fa%2Fb%2Fkey.bin\""),
+                "proxy rewrites key uri");
+        check(rw.contains("cdn2.example.com%2Fabs.ts%3Ftok%3D1"), "proxy rewrites absolute segment");
+        check(PlayProxy.isPlaylist("https://x/a.m3u8?tok=1", null)
+                && PlayProxy.isPlaylist("https://x/a", "application/vnd.apple.mpegurl")
+                && !PlayProxy.isPlaylist("https://x/a.mp4", "video/mp4"), "playlist detect");
+        // ---- single py source v0.6.2 ----
+        check(Online.pyNameFromUrl("https://x.com/py/guazi.py").equals("guazi"), "py name from file");
+        check(Online.pyNameFromUrl("https://x.com/%E7%93%9C%E5%AD%90.py?tok=1").equals("瓜子"), "py name decoded");
+        List<Online.Site> singles = Online.parseSinglePy(
+                "[{\"name\":\"我的瓜子\",\"url\":\"https://x.com/guazi.py\"},"
+                + "{\"name\":\"\",\"url\":\"https://x.com/hongguo.py\"},"
+                + "{\"name\":\"坏\",\"url\":\"notaurl\"}]");
+        check(singles.size() == 2 && singles.get(0).isPy() && singles.get(0).supported()
+                && singles.get(1).name.equals("hongguo"), "single py parse");
+        check(Online.parseSinglePy("bad").isEmpty(), "single py bad json empty");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

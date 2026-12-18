@@ -438,6 +438,41 @@ public class Online {
         return out;
     }
 
+    /** Name for a single .py source when user leaves it blank: file base name. */
+    public static String pyNameFromUrl(String url) {
+        if (url == null) return "py源";
+        String u = url.trim();
+        int q = u.indexOf('?');
+        if (q > 0) u = u.substring(0, q);
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        int slash = u.lastIndexOf('/');
+        String file = slash >= 0 ? u.substring(slash + 1) : u;
+        try { file = java.net.URLDecoder.decode(file, "UTF-8"); } catch (Exception ignored) {}
+        if (file.toLowerCase(Locale.US).endsWith(".py"))
+            file = file.substring(0, file.length() - 3);
+        return file.isEmpty() ? "py源" : file;
+    }
+    /** Single user-added py sources, stored as JSON [{"name":..,"url":..}]. */
+    public static List<Site> parseSinglePy(String json) {
+        List<Site> out = new ArrayList<>();
+        List<Object> arr = asList(parseJson(json == null ? "[]" : json));
+        if (arr == null) return out;
+        for (Object o : arr) {
+            Map<String, Object> m = asMap(o);
+            if (m == null) continue;
+            String url = str(m, "url");
+            if (!url.startsWith("http")) continue;
+            Site s = new Site();
+            s.type = 3;
+            s.api = url;
+            s.name = str(m, "name");
+            if (s.name.isEmpty()) s.name = pyNameFromUrl(url);
+            s.key = "single_" + Integer.toHexString(url.hashCode());
+            out.add(s);
+        }
+        return out;
+    }
+
     public static boolean isDirectPlayable(String url) {
         if (url == null) return false;
         String u = url.toLowerCase(Locale.US);

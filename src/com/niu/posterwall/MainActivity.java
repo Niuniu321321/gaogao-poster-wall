@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.6.1";
+    static final String APP_VERSION = "0.6.2";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -7277,6 +7277,7 @@ public class MainActivity extends Activity {
             Map<String, String> headers = new HashMap<>();
             String playAuth = authFor(it);
             if (playAuth != null) headers.put("Authorization", playAuth);
+            String dataUrl = it.videoUrl;
             if (it.srcId != null && it.srcId.startsWith("online")) {
                 headers.put("User-Agent",
                         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
@@ -7285,8 +7286,12 @@ public class MainActivity extends Activity {
                     headers.put("Referer", pu.getProtocol() + "://" + pu.getHost() + "/");
                 } catch (Exception ignored) {}
                 if (onlinePlayHeaders != null) headers.putAll(onlinePlayHeaders);
+                // MediaPlayer drops custom headers on HLS segment requests
+                // and header-checking CDNs 403; route through local proxy
+                // so playlist + segments all carry the source's headers.
+                dataUrl = PlayProxy.wrap(it.videoUrl, headers);
             }
-            player.setDataSource(this, Uri.parse(it.videoUrl), headers);
+            player.setDataSource(this, Uri.parse(dataUrl), headers);
             player.setOnPreparedListener(mp -> {
                 playerReady = true;
                 playbackStarted = true;
@@ -7338,8 +7343,11 @@ public class MainActivity extends Activity {
                 if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
                 if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
                 hint.setVisibility(View.GONE);
-                errTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n文件：" + it.fileName
-                        + "\n" + errHint(extra));
+                boolean online = it.srcId != null && it.srcId.startsWith("online");
+                errTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
+                        + (online ? "来源：" + it.srcName + " · " + it.fileName
+                                : "文件：" + it.fileName)
+                        + "\n" + (online ? onlineErrHint(extra) : errHint(extra)));
                 errTv.setVisibility(View.VISIBLE);
                 updatePlayUi();
                 setControlsVisible(true);
@@ -7370,6 +7378,22 @@ public class MainActivity extends Activity {
             errTv.setVisibility(View.VISIBLE);
             hint.setVisibility(View.GONE);
         }
+    }
+    /** Online-source playback error: real host/status, no CD2 wording. */
+    String onlineErrHint(int extra) {
+        String host = PlayProxy.lastHost == null ? "" : PlayProxy.lastHost;
+        int st = PlayProxy.lastStatus;
+        if (st == 403) return "播放服务器拒绝了请求（403" + (host.isEmpty() ? "" : " · " + host)
+                + "）：源给的播放头可能不对，或链接已过期/限地区。换一集或换个源试，或点「用其他播放器打开」。";
+        if (st == 404) return "播放地址不存在（404" + (host.isEmpty() ? "" : " · " + host)
+                + "）：链接可能已过期，返回详情重新点一集。";
+        if (st >= 400) return "播放服务器返回 HTTP " + st
+                + (host.isEmpty() ? "" : "（" + host + "）") + "，换一集或换个源试。";
+        if (extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED)
+            return "安卓原生播放器不支持这个编码，点「用其他播放器打开」换 MX/VLC/Kodi 试。";
+        if (extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT) return Core.netHint("timeout");
+        return "在线播放读不到数据" + (host.isEmpty() ? "" : "（" + host + "）")
+                + "：网络或源站问题，点重试，或换一集/换个源。";
     }
     String errHint(int extra) {
         switch (extra) {
@@ -7700,6 +7724,80 @@ public class MainActivity extends Activity {
         box.addView(load);
         box.addView(cfgStatus);
         root.addView(box);
+
+        // Single .py source added by hand (saved locally, deletable).
+        LinearLayout single = cardBox();
+        single.addView(sectionTitle("单独添加 py 源"));
+        EditText pyUrlField = field("py 源链接（http….py）", "", false);
+        single.addView(pyUrlField);
+        EditText pyNameField = field("名称（可空，自动取文件名）", "", false);
+        single.addView(pyNameField);
+        Button addPy = btnPrimary("添加 py 源");
+        addPy.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        addPy.setOnClickListener(v -> {
+            String url = pyUrlField.getText().toString().trim();
+            String name = pyNameField.getText().toString().trim();
+            if (!url.startsWith("http") || !url.toLowerCase().contains(".py")) {
+                toast("先填 .py 源链接"); return;
+            }
+            if (name.isEmpty()) name = Online.pyNameFromUrl(url);
+            List<Online.Site> cur = Online.parseSinglePy(
+                    prefs.getString("online_single_py", "[]"));
+            for (Online.Site x : cur)
+                if (x.api.equals(url)) { toast("这个源已经加过了"); return; }
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(
+                        prefs.getString("online_single_py", "[]"));
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("name", name); o.put("url", url);
+                arr.put(o);
+                prefs.edit().putString("online_single_py", arr.toString()).apply();
+            } catch (Exception e) { toast("保存失败：" + e.getMessage()); return; }
+            toast("已添加「" + name + "」");
+            showOnline();
+        });
+        single.addView(addPy);
+        root.addView(single);
+
+        List<Online.Site> singles = Online.parseSinglePy(
+                prefs.getString("online_single_py", "[]"));
+        if (!singles.isEmpty()) {
+            root.addView(sectionTitle("我添加的 py 源（" + singles.size() + "）"));
+            for (Online.Site s : singles) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                Button b = btn(s.name + " · " + s.kindLabel());
+                b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
+                b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                b.setPadding(dp(14), dp(4), dp(14), dp(4));
+                b.setOnClickListener(v -> {
+                    onlineSite = s; onlineCatId = ""; onlineKeyword = "";
+                    onlinePage = 1; onlineCats = new ArrayList<>();
+                    showOnlineSite(null);
+                    fetchOnlineList();
+                });
+                Button del = btn("删除");
+                del.setLayoutParams(new LinearLayout.LayoutParams(dp(84), dp(BTN_H)));
+                del.setOnClickListener(v -> {
+                    try {
+                        org.json.JSONArray arr = new org.json.JSONArray(
+                                prefs.getString("online_single_py", "[]"));
+                        org.json.JSONArray kept = new org.json.JSONArray();
+                        for (int i = 0; i < arr.length(); i++) {
+                            org.json.JSONObject o = arr.optJSONObject(i);
+                            if (o != null && !s.api.equals(o.optString("url")))
+                                kept.put(o);
+                        }
+                        prefs.edit().putString("online_single_py", kept.toString()).apply();
+                    } catch (Exception ignored) {}
+                    toast("已删除「" + s.name + "」");
+                    showOnline();
+                });
+                row.addView(b);
+                row.addView(del);
+                root.addView(row);
+            }
+        }
 
         if (!onlineSites.isEmpty()) {
             root.addView(sectionTitle("源列表（" + onlineSites.size() + "）"));
