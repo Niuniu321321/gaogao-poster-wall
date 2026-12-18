@@ -21,6 +21,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
+import android.graphics.Path;
 import android.graphics.drawable.GradientDrawable;
 import android.view.ViewOutlineProvider;
 import android.graphics.Paint;
@@ -118,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.4";
+    static final String APP_VERSION = "0.7.5";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -5642,7 +5643,7 @@ public class MainActivity extends Activity {
             ImageView bg = new ImageView(this);
             detailHeroBg = bg;
             bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            bg.setColorFilter(0xFF8A8A8A, android.graphics.PorterDuff.Mode.MULTIPLY);
+            bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
             Bitmap cached = posterItem.demo ? demoPoster(posterItem)
                     : memCache.get(posterItem.posterUrl + "|900");
@@ -5652,7 +5653,7 @@ public class MainActivity extends Activity {
             else {
                 loadPoster(posterItem, bg, 360, true);
                 String key = posterItem.posterUrl + "|360";
-                for (int d : new int[]{700, 1800, 3500})
+                for (int d : new int[]{700, 1800, 3500, 7000})
                     bg.postDelayed(() -> {
                         try {
                             if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
@@ -5661,13 +5662,21 @@ public class MainActivity extends Activity {
                             if (b == null) b = memCache.get(key);
                             if (b != null && !b.isRecycled()) {
                                 posterViews.remove(bg); setBlurred(bg, b);
+                            } else if (d == 3500) {
+                                // First fetch failed (anti-hotlink etc.):
+                                // force one retry, blur check at 7s picks
+                                // it up. List pic is the same cache key.
+                                PosterReq r = posterViews.get(bg);
+                                if (r != null && r.state != 1) {
+                                    r.state = 0; startPoster(bg, r, true);
+                                }
                             }
                         } catch (Throwable ignored) {}
                     }, d);
             }
         }
         View shade = new View(this);
-        shade.setBackgroundColor(0x4D000000);
+        shade.setBackgroundColor(0x2E000000);
         hero.addView(shade, new FrameLayout.LayoutParams(-1, -1));
         View fade = new View(this);
         fade.setBackground(new GradientDrawable(
@@ -5739,32 +5748,46 @@ public class MainActivity extends Activity {
         // No clipToOutline/outline provider: suspected HWUI crash path on
         // some ROMs when the pill is tapped; pill bg radius is enough.
         playBtn.setFocusable(true); playBtn.setClickable(true);
-        View fill = new View(this);
-        fill.setBackground(pct >= 0
-                ? gradBg(0xFF7B61E8, 0xFF5B4BD6, R_PILL)
-                : gradBg(ACC, ACC_DARK, R_PILL));
-        playBtn.addView(fill, new FrameLayout.LayoutParams(
-                pct >= 0 ? 0 : -1, -1, Gravity.START));
-        if (pct >= 0) playBtn.post(() -> {
-            int w = Math.max(dp(44), playBtn.getWidth() * Math.min(100, pct) / 100);
-            fill.setLayoutParams(new FrameLayout.LayoutParams(w, -1, Gravity.START));
-        });
+        // Progress fill drawn clipped to the capsule outline: a rounded
+        // rect background with R_PILL radius on a narrow fill view renders
+        // as an oval spilling past the pill (真机 v0.7.4). Clip + rect
+        // keeps the fill inside, width = pct of the pill.
+        final int fillC1 = pct >= 0 ? 0xFF7B61E8 : ACC;
+        final int fillC2 = pct >= 0 ? 0xFF5B4BD6 : ACC_DARK;
+        View fill = new View(this) {
+            final Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c) {
+                float r = getHeight() / 2f;
+                Path clip = new Path();
+                clip.addRoundRect(0, 0, getWidth(), getHeight(), r, r,
+                        Path.Direction.CW);
+                c.clipPath(clip);
+                int w = pct >= 0
+                        ? Math.round(getWidth() * Math.min(100, pct) / 100f)
+                        : getWidth();
+                if (w <= 0) return;
+                fp.setShader(new LinearGradient(0, 0, Math.max(w, 1), 0,
+                        fillC1, fillC2, Shader.TileMode.CLAMP));
+                c.drawRect(0, 0, w, getHeight(), fp);
+            }
+        };
+        playBtn.addView(fill, new FrameLayout.LayoutParams(-1, -1));
         TextView pt = tv(playLabel, 15, Color.WHITE);
         pt.getPaint().setFakeBoldText(true);
         pt.setGravity(Gravity.CENTER);
         pt.setSingleLine(true);
         pt.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        pt.setPadding(dp(10), 0, dp(10), 0);
+        pt.setPadding(dp(14), 0, dp(14), 0);
         playBtn.addView(pt, new FrameLayout.LayoutParams(-1, -1));
         playBtn.setOnClickListener(v -> guardPlay("点播放", play));
         playBtn.setOnFocusChangeListener((v, f) -> playBtn.setBackground(
                 f ? focusBg(0xFF232B36, R_PILL)
                   : strokeBg(0xFF232B36, CARD_LINE, R_PILL)));
-        row.addView(playBtn, new LinearLayout.LayoutParams(0, dp(52), 1.15f));
+        row.addView(playBtn, new LinearLayout.LayoutParams(0, dp(52), 1.35f));
         LinearLayout cap = new LinearLayout(this);
         cap.setOrientation(LinearLayout.HORIZONTAL);
         cap.setBackground(strokeBg(0xFF232B36, CARD_LINE, R_PILL));
-        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, dp(52), 0.95f);
         capLp.setMargins(dp(10), 0, 0, 0);
         TextView fav = tv(isFav(favItem) ? "★" : "☆", 20,
                 isFav(favItem) ? STAR : TXT);
@@ -6196,6 +6219,8 @@ public class MainActivity extends Activity {
         // Old library entries may lack plot/actors: backfill from .nfo once.
         if (!it.demo && (it.plot.isEmpty() || !it.nfoChecked))
             fetchPlot(it, plotFold, diagTv, heroTexts[0], heroTexts[1], chipsBox);
+        page.addView(new View(this),
+                new LinearLayout.LayoutParams(-1, dp(36))); // nav clearance
         setContentView(sv);
         if (isTv()) {
             View playBtn = ((ViewGroup) actions).getChildAt(0);
@@ -6701,8 +6726,15 @@ public class MainActivity extends Activity {
     // Loading card: truly centred (Gravity.CENTER, no margins) in both
     // orientations; the disc lives inside the card above the text, so
     // nothing overlaps and nothing drifts right in landscape.
+    // Loading card (disc + spinner + text) sits left-low, ~58% of
+    // screen height, per user request; same in both orientations.
     FrameLayout.LayoutParams loadingLayoutParams() {
-        return new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        int h = getResources().getDisplayMetrics().heightPixels;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.START);
+        lp.topMargin = Math.max(dp(40), h * 58 / 100 - dp(140));
+        lp.leftMargin = dp(20);
+        return lp;
     }
     int discSizePx() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -6718,7 +6750,7 @@ public class MainActivity extends Activity {
         int discPx = discSizePx();
         LinearLayout.LayoutParams lp =
                 new LinearLayout.LayoutParams(discPx, discPx);
-        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.gravity = Gravity.START;
         lp.setMargins(0, 0, 0, dp(10));
         return lp;
     }
@@ -7005,14 +7037,17 @@ public class MainActivity extends Activity {
         root.addView(errTv, elp);
         LinearLayout loadBox = new LinearLayout(this);
         loadBox.setOrientation(LinearLayout.VERTICAL);
-        loadBox.setGravity(Gravity.CENTER);
+        loadBox.setGravity(Gravity.START);
         loadBox.setBackground(roundBg(OVERLAY, R_CARD));
         loadBox.setPadding(dp(24), dp(20), dp(24), dp(20));
         loadSpin = new ProgressBar(this);
         loadSpin.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACC));
-        loadBox.addView(loadSpin, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams spinLp =
+                new LinearLayout.LayoutParams(dp(44), dp(44));
+        spinLp.gravity = Gravity.START;
+        loadBox.addView(loadSpin, spinLp);
         loadTv = tv("正在加载…", T_BODY, Color.WHITE);
-        loadTv.setGravity(Gravity.CENTER);
+        loadTv.setGravity(Gravity.START);
         loadTv.setLineSpacing(dp(4), 1.15f);
         loadTv.setPadding(0, dp(12), 0, 0);
         loadTv.setMaxWidth(dp(300));
@@ -8978,6 +9013,8 @@ public class MainActivity extends Activity {
                         () -> playOnline(s, vod, cur, ep)));
             }
         }
+        page.addView(new View(this),
+                new LinearLayout.LayoutParams(-1, dp(36))); // nav clearance
         setContentView(withNav(onlineScroll(page), 4));
         if (isTv()) {
             View playBtn = ((ViewGroup) actions).getChildAt(0);
