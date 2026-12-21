@@ -29,7 +29,7 @@ SDK = os.path.join(TOOLS, "android-sdk")
 BT = os.path.join(SDK, "build-tools/34.0.0")
 ANDROID_JAR = os.path.join(SDK, "platforms/android-34/android.jar")
 OUT = os.environ.get("OUT", os.path.join(
-    ROOT, "gaogao-poster-wall-v0.7.10.apk"))
+    ROOT, "gaogao-poster-wall-v0.7.11.apk"))
 ABIS = ["arm64-v8a", "armeabi-v7a"]
 BOOTSTRAP_NATIVE = ["_bz2.so", "_ctypes.so", "_datetime.so", "_lzma.so",
                     "_random.so", "_sha512.so", "_struct.so", "binascii.so",

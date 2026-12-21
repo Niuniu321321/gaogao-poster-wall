@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.10";
+    static final String APP_VERSION = "0.7.11";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -141,7 +141,8 @@ public class MainActivity extends Activity {
     long onlineResumePos = 0; String onlineResumeEp = ""; // continue-play handoff
     ImageView detailHeroBg; // released before playback starts
     ImageView detailHeroCard; // placeholder poster card until hero art lands
-    boolean detailHeroBackdrop; // hero shows backdrop/fanart sharp, not blurred poster
+    boolean detailHeroBackdrop; // hero bg is backdrop/fanart (sharp, cropped)
+    boolean detailHeroPosterCard; // card is the real sharp poster, keep it
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -5448,8 +5449,8 @@ public class MainActivity extends Activity {
                     if (fb != null) {
                         if (r != null) r.state = 2;
                         w.setOnClickListener(null); w.setClickable(false);
-                        // Detail hero wants the blurred backdrop, not the
-                        // raw poster full-bleed (also hides placeholder card).
+                        // Detail hero shows art sharp (v0.7.11, user
+                        // asked: no more blurred poster).
                         if (w == detailHeroBg) setHeroArt(w, fb);
                         else setPosterBitmap(w, fb, r == null ? 0 : r.aspectWidth, true);
                     } else if (r != null) {
@@ -5776,8 +5777,10 @@ public class MainActivity extends Activity {
         }
     }
     // ---------- Detail page v0.7.0 (reference layout, own assets) ----------
-    // Hero: poster blown up, blurred + darkened, gradient into page bg,
-    // big centred title + meta line. No poster (e.g. 低端影视 vod_pic is
+    // Hero (v0.7.11 sharp): backdrop/fanart fills the hero sharp with a
+    // sharp poster card over it; no backdrop -> the poster itself sharp,
+    // FIT_CENTER full height so faces are never cropped, gradient into
+    // page bg, big centred title + meta line. No poster (e.g. 低端影视 vod_pic is
     // always "" — its mirror has no cover urls) or poster not landed yet
     // -> centred placeholder poster card with the title, never empty black.
     FrameLayout detailHero(Core.Item posterItem, String title, String meta,
@@ -5785,9 +5788,9 @@ public class MainActivity extends Activity {
         FrameLayout hero = new FrameLayout(this);
         hero.setBackground(gradBg3(BANNER1, BANNER2, BANNER3, 0));
         hero.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 360 : 330)));
-        detailHeroBg = null; detailHeroCard = null;
+        detailHeroBg = null; detailHeroCard = null; detailHeroPosterCard = false;
         // v0.7.9: local artwork priority — backdrop/fanart heads the
-        // detail page sharp; poster blurred is the fallback. Toggle off
+        // detail page sharp; poster sharp is the fallback. Toggle off
         // = online/poster first, local still used when nothing else.
         boolean localFirst = prefs.getBoolean("localArtFirst", true);
         String heroUrl = posterItem == null ? "" : Core.heroArtUrl(localFirst,
@@ -5808,13 +5811,18 @@ public class MainActivity extends Activity {
         if (hasPic) {
             ImageView bg = new ImageView(this);
             detailHeroBg = bg;
-            bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
+            // Backdrop is wide: crop-fill. Poster is 2:3: fit whole
+            // height centred, never crop faces (user: 海报清晰显示).
+            bg.setScaleType(detailHeroBackdrop
+                    ? ImageView.ScaleType.CENTER_CROP
+                    : ImageView.ScaleType.FIT_CENTER);
+            if (detailHeroBackdrop)
+                bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
             Bitmap cached = heroCached;
             if (cached != null) setHeroArt(bg, cached);
             else {
-                int heroW = detailHeroBackdrop ? 900 : 360;
+                int heroW = 900; // sharp hero needs the big decode either way
                 loadPoster(heroItem, bg, heroW, true);
                 String key = heroUrl + "|" + heroW;
                 for (int d : new int[]{700, 1800, 3500, 7000})
@@ -5839,10 +5847,15 @@ public class MainActivity extends Activity {
                     }, d);
             }
         }
-        if (heroCached == null) {
-            // Placeholder poster card: shown when the source gives no pic
-            // at all, while the real poster is still loading, and kept if
-            // the fetch fails. setBlurred hides it once art lands.
+        boolean wantPosterCard = detailHeroBackdrop && posterItem != null
+                && (posterItem.demo || (posterItem.posterUrl != null
+                        && !posterItem.posterUrl.isEmpty()));
+        if (heroCached == null || wantPosterCard) {
+            // Poster card over a backdrop (sharp, real poster loaded
+            // into it), else placeholder card: shown when the source
+            // gives no pic at all, while the real poster is still
+            // loading, and kept if the fetch fails. setHeroArt hides
+            // the placeholder once art lands; a real poster card stays.
             ImageView card = new ImageView(this);
             card.setScaleType(ImageView.ScaleType.CENTER_CROP);
             card.setImageBitmap(placeholder(title, hasPic ? 0 : 2));
@@ -5853,6 +5866,15 @@ public class MainActivity extends Activity {
             cardLp.topMargin = dp(30);
             hero.addView(card, cardLp);
             detailHeroCard = card;
+            if (wantPosterCard) {
+                detailHeroPosterCard = true;
+                Bitmap pc = posterItem.demo ? demoPoster(posterItem)
+                        : memCache.get(posterItem.posterUrl + "|360");
+                if (pc == null && !posterItem.demo)
+                    pc = memCache.get(posterItem.posterUrl + "|900");
+                if (pc != null && !pc.isRecycled()) card.setImageBitmap(pc);
+                else loadPoster(posterItem, card, 360, true);
+            }
         }
         View shade = new View(this);
         shade.setBackgroundColor(0x2E000000);
@@ -5910,19 +5932,18 @@ public class MainActivity extends Activity {
         hero.setTag(new TextView[]{t, m}); // for .nfo backfill updates
         return hero;
     }
-    // Backdrop/fanart shows sharp; poster fallback stays blurred.
+    // Hero art always sharp (v0.7.11): backdrop crop-filled, poster
+    // fit-centred whole. Placeholder card hides; real poster card stays.
     void setHeroArt(ImageView iv, Bitmap bmp) {
-        if (detailHeroBackdrop && bmp != null && !bmp.isRecycled()) {
-            try {
-                iv.setImageBitmap(bmp);
-                if (iv == detailHeroBg && detailHeroCard != null) {
-                    detailHeroCard.setVisibility(View.GONE);
-                    detailHeroCard = null;
-                }
-                return;
-            } catch (Throwable ignored) {}
-        }
-        setBlurred(iv, bmp);
+        try {
+            if (bmp == null || bmp.isRecycled()) return;
+            iv.setImageBitmap(bmp);
+            if (iv == detailHeroBg && detailHeroCard != null
+                    && !detailHeroPosterCard) {
+                detailHeroCard.setVisibility(View.GONE);
+                detailHeroCard = null;
+            }
+        } catch (Throwable ignored) {}
     }
     // logo.png/clearlogo over the hero title; stays hidden on failure.
     void loadLogo(Core.Item it, ImageView iv) {
@@ -5957,6 +5978,7 @@ public class MainActivity extends Activity {
     }
     void releaseDetailHero() {
         try {
+            if (detailHeroCard != null) posterViews.remove(detailHeroCard);
             if (detailHeroBg != null) {
                 posterViews.remove(detailHeroBg);
                 detailHeroBg.setImageBitmap(null);
