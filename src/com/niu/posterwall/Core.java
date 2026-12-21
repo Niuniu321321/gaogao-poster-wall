@@ -43,6 +43,7 @@ public class Core {
     public static class Item {
         public String title = "", year = "", plot = "", category = "未分类";
         public String videoUrl = "", posterUrl = "", fileName = "", nfoUrl = "";
+        public String backdropUrl = "", logoUrl = ""; // fanart/backdrop + logo sidecars (v0.7.9)
         /** Anti-hotlink headers for an online poster (empty for local). */
         public Map<String, String> posterHeaders;
         public String posterReferer = ""; // site origin, anti-hotlink
@@ -206,6 +207,46 @@ public class Core {
             for (String n : siblingNames)
                 if (n.equalsIgnoreCase(c)) return n;
         return null;
+    }
+
+    /** Backdrop/fanart sidecar for the detail hero (v0.7.9, learned from
+     *  Cinaura/Yonto local-artwork handling; own naming list). */
+    public static String pickBackdrop(String videoName, List<String> siblingNames) {
+        String base = baseName(videoName);
+        String[] cand = {"backdrop.jpg", "fanart.jpg", base + "-backdrop.jpg",
+                base + "-fanart.jpg", "backdrop.png", "fanart.png",
+                base + "-backdrop.png", base + "-fanart.png",
+                "backdrop.jpeg", "fanart.jpeg", "background.jpg", "art.jpg"};
+        for (String c : cand)
+            for (String n : siblingNames)
+                if (n.equalsIgnoreCase(c)) return n;
+        return null;
+    }
+    /** Clear-logo sidecar shown over the detail hero (v0.7.9). */
+    public static String pickLogo(String videoName, List<String> siblingNames) {
+        String base = baseName(videoName);
+        String[] cand = {"logo.png", base + "-logo.png", "clearlogo.png",
+                base + "-clearlogo.png", "logo.jpg", "clearlogo.jpg"};
+        for (String c : cand)
+            for (String n : siblingNames)
+                if (n.equalsIgnoreCase(c)) return n;
+        return null;
+    }
+    /** Local-artwork priority (v0.7.9): localFirst picks the local file,
+     *  otherwise the online art wins; either way fall back to whichever
+     *  exists (local library has no online scrape, so it stays local). */
+    public static String artworkChoice(boolean localFirst, String localUrl,
+                                       String onlineUrl) {
+        String first = localFirst ? localUrl : onlineUrl;
+        String second = localFirst ? onlineUrl : localUrl;
+        if (first != null && !first.isEmpty()) return first;
+        return second == null ? "" : second;
+    }
+    /** Detail hero art: backdrop/fanart first when local artwork is
+     *  prioritised, poster first otherwise; empty when neither exists. */
+    public static String heroArtUrl(boolean localFirst, String backdropUrl,
+                                    String posterUrl) {
+        return artworkChoice(localFirst, backdropUrl, posterUrl);
     }
 
     public static String pickNfo(List<String> siblingNames) {

@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.8";
+    static final String APP_VERSION = "0.7.9";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -141,6 +141,7 @@ public class MainActivity extends Activity {
     long onlineResumePos = 0; String onlineResumeEp = ""; // continue-play handoff
     ImageView detailHeroBg; // released before playback starts
     ImageView detailHeroCard; // placeholder poster card until hero art lands
+    boolean detailHeroBackdrop; // hero shows backdrop/fanart sharp, not blurred poster
     int onlineState = 0; // 0 source list, 1 category, 2 detail
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -2371,6 +2372,7 @@ public class MainActivity extends Activity {
         Button bOutro = btn("");
         Button bCols = btn("");
         Button bSplash = btn("");
+        Button bLocalArt = btn("");
         Runnable upd = () -> {
             bSplash.setText("开机画面：" + (prefs.getBoolean("splashOn", true)
                     ? "开（4 秒 · 点按可跳过）" : "关") + " · 点按开关");
@@ -2381,14 +2383,24 @@ public class MainActivity extends Activity {
                     ? "开（最后 " + prefs.getInt("skipOutroSec", 0) + " 秒）" : "关")
                     + " · 点按开关");
             bCols.setText("海报墙列数：" + gridCols() + " 列 · 点按切换 2/3/4");
+            bLocalArt.setText("本地海报优先：" + (prefs.getBoolean("localArtFirst", true)
+                    ? "开（poster/backdrop/logo 用你自己的）" : "关（在线优先，无在线仍用本地）")
+                    + " · 点按开关");
         };
-        for (Button b : new Button[]{bIntro, bOutro, bCols, bSplash})
+        for (Button b : new Button[]{bIntro, bOutro, bCols, bSplash, bLocalArt})
             b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         bSplash.setOnClickListener(v -> {
             boolean on = !prefs.getBoolean("splashOn", true);
             prefs.edit().putBoolean("splashOn", on).apply();
             upd.run();
             toast(on ? "开机画面已开，下次冷启动生效" : "开机画面已关");
+        });
+        bLocalArt.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("localArtFirst", true);
+            prefs.edit().putBoolean("localArtFirst", on).apply();
+            upd.run();
+            toast(on ? "本地海报优先已开，详情头图先用 backdrop/fanart"
+                    : "已关：在线优先，本地库无在线图仍用你自己的");
         });
         bIntro.setOnClickListener(v -> {
             prefs.edit().putBoolean("skipIntroOn",
@@ -2435,6 +2447,7 @@ public class MainActivity extends Activity {
         });
         card.addView(bSaveSec);
         card.addView(bCols);
+        card.addView(bLocalArt);
         card.addView(bSplash);
         TextView tip = tv("默认关闭，设好秒数再打开开关；续播已过片头不会重复跳，"
                 + "播放页「更多」里可临时开关。", T_SMALL, SUB);
@@ -3735,6 +3748,7 @@ public class MainActivity extends Activity {
         Core.Item o = new Core.Item();
         o.title = it.title; o.year = it.year; o.plot = it.plot; o.category = it.category;
         o.videoUrl = it.videoUrl; o.posterUrl = it.posterUrl; o.fileName = it.fileName;
+        o.backdropUrl = it.backdropUrl; o.logoUrl = it.logoUrl;
         o.nfoUrl = it.nfoUrl; o.srcId = it.srcId; o.srcName = it.srcName;
         o.actors = it.actors; o.genres = it.genres; o.rating = it.rating; o.runtime = it.runtime;
         o.subtitleUrl = it.subtitleUrl; o.subtitleName = it.subtitleName;
@@ -3747,6 +3761,7 @@ public class MainActivity extends Activity {
         JSONObject o = new JSONObject();
         o.put("t", it.title); o.put("y", it.year); o.put("p", it.plot);
         o.put("c", it.category); o.put("v", it.videoUrl); o.put("po", it.posterUrl);
+                o.put("bd", it.backdropUrl); o.put("lg", it.logoUrl);
         o.put("f", it.fileName); o.put("m", it.modified); o.put("n", it.nfoUrl);
         o.put("si", it.srcId); o.put("sn", it.srcName); o.put("z", it.size);
         o.put("ac", it.actors); o.put("ge", it.genres);
@@ -3760,6 +3775,7 @@ public class MainActivity extends Activity {
         it.title = o.optString("t"); it.year = o.optString("y"); it.plot = o.optString("p");
         it.category = o.optString("c", "未分类"); it.videoUrl = o.optString("v");
         it.posterUrl = o.optString("po"); it.fileName = o.optString("f");
+                it.backdropUrl = o.optString("bd"); it.logoUrl = o.optString("lg");
         it.modified = o.optLong("m"); it.nfoUrl = o.optString("n");
         it.srcId = o.optString("si"); it.srcName = o.optString("sn"); it.size = o.optLong("z");
         it.actors = o.optString("ac"); it.genres = o.optString("ge");
@@ -4742,6 +4758,14 @@ public class MainActivity extends Activity {
         if (poster != null)
             it.posterUrl = Core.joinUrl(root,
                     parentRel.isEmpty() ? poster : parentRel + "/" + poster);
+        String backdrop = Core.pickBackdrop(v.name(), siblings);
+        if (backdrop != null)
+            it.backdropUrl = Core.joinUrl(root,
+                    parentRel.isEmpty() ? backdrop : parentRel + "/" + backdrop);
+        String logo = Core.pickLogo(v.name(), siblings);
+        if (logo != null)
+            it.logoUrl = Core.joinUrl(root,
+                    parentRel.isEmpty() ? logo : parentRel + "/" + logo);
         List<String> segs = new ArrayList<>();
         for (String seg : rel.split("/")) if (!seg.isEmpty()) segs.add(seg);
         it.category = Core.categoryOf(segs);
@@ -5309,7 +5333,7 @@ public class MainActivity extends Activity {
                         w.setOnClickListener(null); w.setClickable(false);
                         // Detail hero wants the blurred backdrop, not the
                         // raw poster full-bleed (also hides placeholder card).
-                        if (w == detailHeroBg) setBlurred(w, fb);
+                        if (w == detailHeroBg) setHeroArt(w, fb);
                         else setPosterBitmap(w, fb, r == null ? 0 : r.aspectWidth, true);
                     } else if (r != null) {
                         r.state = 3; showPosterFailure(w, r);
@@ -5645,14 +5669,24 @@ public class MainActivity extends Activity {
         hero.setBackground(gradBg3(BANNER1, BANNER2, BANNER3, 0));
         hero.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 360 : 330)));
         detailHeroBg = null; detailHeroCard = null;
+        // v0.7.9: local artwork priority — backdrop/fanart heads the
+        // detail page sharp; poster blurred is the fallback. Toggle off
+        // = online/poster first, local still used when nothing else.
+        boolean localFirst = prefs.getBoolean("localArtFirst", true);
+        String heroUrl = posterItem == null ? "" : Core.heroArtUrl(localFirst,
+                posterItem.backdropUrl, posterItem.posterUrl);
+        detailHeroBackdrop = posterItem != null && !heroUrl.isEmpty()
+                && heroUrl.equals(posterItem.backdropUrl);
+        Core.Item heroItem = posterItem == null ? null : copyItem(posterItem);
+        if (heroItem != null) heroItem.posterUrl = heroUrl;
         boolean hasPic = posterItem != null && (posterItem.demo
-                || !posterItem.posterUrl.isEmpty());
+                || !heroUrl.isEmpty());
         Bitmap heroCached = null;
         if (hasPic) {
             heroCached = posterItem.demo ? demoPoster(posterItem)
-                    : memCache.get(posterItem.posterUrl + "|900");
+                    : memCache.get(heroUrl + "|900");
             if (heroCached == null && !posterItem.demo)
-                heroCached = memCache.get(posterItem.posterUrl + "|360");
+                heroCached = memCache.get(heroUrl + "|360");
         }
         if (hasPic) {
             ImageView bg = new ImageView(this);
@@ -5661,19 +5695,20 @@ public class MainActivity extends Activity {
             bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
             Bitmap cached = heroCached;
-            if (cached != null) setBlurred(bg, cached);
+            if (cached != null) setHeroArt(bg, cached);
             else {
-                loadPoster(posterItem, bg, 360, true);
-                String key = posterItem.posterUrl + "|360";
+                int heroW = detailHeroBackdrop ? 900 : 360;
+                loadPoster(heroItem, bg, heroW, true);
+                String key = heroUrl + "|" + heroW;
                 for (int d : new int[]{700, 1800, 3500, 7000})
                     bg.postDelayed(() -> {
                         try {
                             if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
                                 return;
-                            Bitmap b = memCache.get(posterItem.posterUrl + "|900");
+                            Bitmap b = memCache.get(heroUrl + "|900");
                             if (b == null) b = memCache.get(key);
                             if (b != null && !b.isRecycled()) {
-                                posterViews.remove(bg); setBlurred(bg, b);
+                                posterViews.remove(bg); setHeroArt(bg, b);
                             } else if (d == 3500) {
                                 // First fetch failed (anti-hotlink etc.):
                                 // force one retry, blur check at 7s picks
@@ -5727,6 +5762,18 @@ public class MainActivity extends Activity {
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setGravity(Gravity.CENTER_HORIZONTAL);
         texts.setPadding(dp(28), 0, dp(28), dp(18));
+        if (posterItem != null && posterItem.logoUrl != null
+                && !posterItem.logoUrl.isEmpty()) {
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setVisibility(View.GONE);
+            LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
+                    dp(190), dp(56));
+            logoLp.gravity = Gravity.CENTER_HORIZONTAL;
+            logoLp.bottomMargin = dp(4);
+            texts.addView(logo, logoLp);
+            loadLogo(posterItem, logo);
+        }
         TextView t = tv(title, isTv() ? 40 : 32, Color.WHITE);
         t.getPaint().setFakeBoldText(true);
         t.setGravity(Gravity.CENTER);
@@ -5745,6 +5792,39 @@ public class MainActivity extends Activity {
         hero.addView(texts, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         hero.setTag(new TextView[]{t, m}); // for .nfo backfill updates
         return hero;
+    }
+    // Backdrop/fanart shows sharp; poster fallback stays blurred.
+    void setHeroArt(ImageView iv, Bitmap bmp) {
+        if (detailHeroBackdrop && bmp != null && !bmp.isRecycled()) {
+            try {
+                iv.setImageBitmap(bmp);
+                if (iv == detailHeroBg && detailHeroCard != null) {
+                    detailHeroCard.setVisibility(View.GONE);
+                    detailHeroCard = null;
+                }
+                return;
+            } catch (Throwable ignored) {}
+        }
+        setBlurred(iv, bmp);
+    }
+    // logo.png/clearlogo over the hero title; stays hidden on failure.
+    void loadLogo(Core.Item it, ImageView iv) {
+        Core.Item logoItem = copyItem(it);
+        logoItem.posterUrl = it.logoUrl;
+        String key = it.logoUrl + "|360";
+        Bitmap cached = memCache.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            iv.setImageBitmap(cached); iv.setVisibility(View.VISIBLE); return;
+        }
+        posterPool.execute(() -> {
+            Bitmap bmp = fetchPoster(logoItem, 360, key);
+            if (bmp != null) memCache.put(key, bmp);
+            ui.post(() -> {
+                if (bmp != null && !bmp.isRecycled() && iv.isAttachedToWindow()) {
+                    iv.setImageBitmap(bmp); iv.setVisibility(View.VISIBLE);
+                }
+            });
+        });
     }
     void setBlurred(ImageView iv, Bitmap bmp) {
         try {
@@ -8249,6 +8329,7 @@ public class MainActivity extends Activity {
                 JSONObject o = new JSONObject();
                 o.put("t", it.title); o.put("y", it.year); o.put("p", it.plot);
                 o.put("c", it.category); o.put("v", it.videoUrl); o.put("po", it.posterUrl);
+                o.put("bd", it.backdropUrl); o.put("lg", it.logoUrl);
                 o.put("f", it.fileName); o.put("m", it.modified); o.put("n", it.nfoUrl);
                 o.put("si", it.srcId); o.put("sn", it.srcName); o.put("z", it.size);
                 o.put("ac", it.actors); o.put("ge", it.genres);
@@ -8279,6 +8360,7 @@ public class MainActivity extends Activity {
                 it.title = o.optString("t"); it.year = o.optString("y"); it.plot = o.optString("p");
                 it.category = o.optString("c", "未分类"); it.videoUrl = o.optString("v");
                 it.posterUrl = o.optString("po"); it.fileName = o.optString("f");
+                it.backdropUrl = o.optString("bd"); it.logoUrl = o.optString("lg");
                 it.modified = o.optLong("m"); it.nfoUrl = o.optString("n");
                 it.srcId = o.optString("si"); it.srcName = o.optString("sn"); it.size = o.optLong("z");
                 it.actors = o.optString("ac"); it.genres = o.optString("ge");

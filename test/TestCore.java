@@ -41,6 +41,27 @@ public class TestCore {
         check("movie-thumb.jpg".equals(Core.pickPoster("movie.mp4",
                 Arrays.asList("movie-thumb.jpg"))), "poster thumb");
         check("a.nfo".equals(Core.pickNfo(Arrays.asList("poster.jpg", "a.nfo"))), "nfo pick");
+        check("fanart.jpg".equals(Core.pickBackdrop("movie.mp4",
+                Arrays.asList("poster.jpg", "fanart.jpg"))), "backdrop fanart");
+        check("backdrop.jpg".equals(Core.pickBackdrop("movie.mp4",
+                Arrays.asList("fanart.jpg", "backdrop.jpg"))), "backdrop priority");
+        check("movie-backdrop.jpg".equals(Core.pickBackdrop("movie.mp4",
+                Arrays.asList("movie-backdrop.jpg"))), "backdrop base");
+        check(Core.pickBackdrop("movie.mp4", Arrays.asList("poster.jpg")) == null,
+                "backdrop none");
+        check("logo.png".equals(Core.pickLogo("movie.mp4",
+                Arrays.asList("poster.jpg", "logo.png"))), "logo pick");
+        check("clearlogo.png".equals(Core.pickLogo("movie.mp4",
+                Arrays.asList("clearlogo.png"))), "logo clearlogo");
+        check("local".equals(Core.artworkChoice(true, "local", "online")),
+                "artwork local first");
+        check("online".equals(Core.artworkChoice(false, "local", "online")),
+                "artwork online first");
+        check("local".equals(Core.artworkChoice(false, "local", "")),
+                "artwork fallback local");
+        check("bd".equals(Core.heroArtUrl(true, "bd", "po")), "hero backdrop first");
+        check("po".equals(Core.heroArtUrl(false, "bd", "po")), "hero poster first off");
+        check("po".equals(Core.heroArtUrl(true, "", "po")), "hero poster fallback");
 
         Core.Item it = new Core.Item();
         Core.applyNfo(it, "<movie><title>欢迎来龙餐馆</title><year>2026</year>"
