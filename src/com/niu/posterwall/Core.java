@@ -887,6 +887,11 @@ public class Core {
         if (durationMs <= outroMs + 10000) return false;
         return posMs >= durationMs - outroMs;
     }
+    /** Relock on return: any backgrounding counts, unless the
+     *  biometric prompt itself caused the pause. */
+    public static boolean shouldRelock(long backgroundAt, boolean bioPromptActive) {
+        return backgroundAt > 0 && !bioPromptActive;
+    }
     public static boolean validPin(String pin) {
         return pin != null && pin.matches("\\d{4,6}");
     }

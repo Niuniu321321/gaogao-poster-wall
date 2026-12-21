@@ -384,6 +384,8 @@ public class TestCore {
         check(!ph.equals("1234") && Core.verifyPin("1234", "abcd", ph)
                 && !Core.verifyPin("1235", "abcd", ph)
                 && !Core.verifyPin("1234", "wxyz", ph), "pin salted hash verify");
+        check(Core.shouldRelock(1000, false) && !Core.shouldRelock(0, false)
+                && !Core.shouldRelock(1000, true), "relock on return, not off biometric");
         // v0.4.7 scan checkpoint: serialize / restore / invalidate
         Core.ScanCheckpoint scp = new Core.ScanCheckpoint();
         scp.startedAt = 123456L; scp.updatedAt = 234567L;

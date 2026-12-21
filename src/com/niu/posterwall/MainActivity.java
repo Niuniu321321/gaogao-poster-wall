@@ -47,6 +47,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.OrientationEventListener;
 import android.graphics.SurfaceTexture;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -119,7 +122,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.12";
+    static final String APP_VERSION = "0.7.14";
     // Poster decode widths (v0.7.12 海报清晰度): wall thumbs stay 360,
     // detail hero/card fetch the original art at up to 2048 wide with
     // its own cache key, never the 360/900 downscale (900 + JPEG85
@@ -264,6 +267,7 @@ public class MainActivity extends Activity {
     boolean subtitleOn = true; String subtitleState = "";
     long sleepAtMs = 0; boolean sleepAtEnd = false; long lastRxBytes = -1, lastRxAt = 0, lastStatusAt = 0;
     View discCol, discWrap, discIv, discHole, discGloss, panelView; LinearLayout panelBox;
+    String panelTitle = ""; int resolveToken = 0;
     ObjectAnimator discAnim; boolean discPortrait = false, volSeeking = false;
     boolean playbackStarted = false; // disc only during initial waiting
     AudioManager audioMgr; int prevVol = -1;
@@ -294,6 +298,7 @@ public class MainActivity extends Activity {
     int speedIdx = 2; boolean longPressSpeed = false;
     boolean skipTempOff = false, outroTriggered = false; // per-playback skip state
     boolean locked = false; long backgroundAt = 0; // privacy lock
+    boolean bioPromptActive = false, lockScreenVisible = false;
     boolean controlsVisible = true, seeking = false;
     final Core.ControlsMachine ctrl = new Core.ControlsMachine();
     final Runnable tick = new Runnable() {
@@ -736,10 +741,20 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityResumed = true;
-        if (pinEnabled() && !locked && backgroundAt > 0
-                && System.currentTimeMillis() - backgroundAt > 60_000) {
+        // v0.7.14: exit and come back = lock again right away
+        // (user asked 退出进入后输密码或者指纹). The biometric
+        // prompt itself pauses us, so never relock off its return.
+        if (bioPromptActive) { backgroundAt = 0; return; }
+        if (pinEnabled() && !locked
+                && Core.shouldRelock(backgroundAt, bioPromptActive)) {
             locked = true;
+            backgroundAt = 0;
             showLockScreen();
+            return;
+        }
+        if (locked && lockScreenVisible && backgroundAt > 0) {
+            backgroundAt = 0;
+            ui.postDelayed(() -> promptFingerprint(), 350);
             return;
         }
         backgroundAt = 0;
@@ -2487,7 +2502,7 @@ public class MainActivity extends Activity {
         TextView t = sectionTitle("隐私锁");
         t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
         TextView st = tv(pinEnabled()
-                ? "已开启：冷启动、切后台 1 分钟后回前台需输 PIN"
+                ? "已开启：冷启动、退出再进入需输密码或指纹"
                 : "未开启", T_SMALL, SUB);
         card.addView(st);
         if (!pinEnabled()) {
@@ -2502,6 +2517,20 @@ public class MainActivity extends Activity {
                     .show());
             card.addView(bOn);
         } else {
+            Button bBio = btn("");
+            bBio.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            Runnable bioUpd = () -> bBio.setText("指纹解锁："
+                    + (!bioAvailable() ? "本机不可用（无指纹/未录入），用密码"
+                    : prefs.getBoolean("bioOn", true) ? "开 · 点按关闭" : "关 · 点按开启"));
+            bioUpd.run();
+            bBio.setOnClickListener(v -> {
+                if (!bioAvailable()) { toast("本机指纹不可用，先在系统设置录指纹"); return; }
+                boolean on = !prefs.getBoolean("bioOn", true);
+                prefs.edit().putBoolean("bioOn", on).apply();
+                bioUpd.run();
+                toast(on ? "指纹解锁已开" : "指纹解锁已关，只输密码");
+            });
+            card.addView(bBio);
             Button bChange = btn("修改 PIN（需验旧 PIN）");
             bChange.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
             bChange.setOnClickListener(v -> pinPrompt("验证旧 PIN", pin -> {
@@ -2514,7 +2543,7 @@ public class MainActivity extends Activity {
             bOff.setOnClickListener(v -> pinPrompt("验证 PIN", pin -> {
                 if (verifyPinInput(pin)) {
                     prefs.edit().putBoolean("pinOn", false)
-                            .remove("pinHash").remove("pinSalt").apply();
+                            .remove("pinHash").remove("pinSalt").remove("bioOn").apply();
                     toast("隐私锁已关闭");
                     showSettingsPage();
                 } else toast("PIN 不对");
@@ -2536,7 +2565,7 @@ public class MainActivity extends Activity {
                 new java.security.SecureRandom().nextBytes(salt);
                 StringBuilder sb = new StringBuilder();
                 for (byte b : salt) sb.append(String.format("%02x", b & 0xFF));
-                prefs.edit().putBoolean("pinOn", true)
+                prefs.edit().putBoolean("pinOn", true).putBoolean("bioOn", true)
                         .putString("pinSalt", sb.toString())
                         .putString("pinHash", Core.pinHash(pin1, sb.toString()))
                         .apply();
@@ -2561,50 +2590,177 @@ public class MainActivity extends Activity {
         if (dlg.getWindow() != null)
             dlg.getWindow().setBackgroundDrawable(strokeBg(CARD, CARD_LINE, R_CARD));
     }
+    void unlockApp() {
+        locked = false;
+        lockScreenVisible = false;
+        backgroundAt = 0;
+        showHome(curTab == 1 ? 1 : 0);
+    }
+    boolean bioAvailable() {
+        try {
+            if (Build.VERSION.SDK_INT < 28) return false;
+            if (!getPackageManager().hasSystemFeature(
+                    PackageManager.FEATURE_FINGERPRINT)) return false;
+            if (Build.VERSION.SDK_INT >= 30) {
+                BiometricManager bm = getSystemService(BiometricManager.class);
+                return bm != null && bm.canAuthenticate(
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                        == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                BiometricManager bm = getSystemService(BiometricManager.class);
+                return bm != null && bm.canAuthenticate()
+                        == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+            return true; // API 28: prompt exists, hardware checked above
+        } catch (Throwable t) { return false; }
+    }
+    boolean bioEnabled() {
+        return pinEnabled() && prefs.getBoolean("bioOn", true) && bioAvailable();
+    }
+    void promptFingerprint() {
+        if (!locked || bioPromptActive || !bioEnabled()) return;
+        if (!activityResumed) { ui.postDelayed(() -> promptFingerprint(), 400); return; }
+        try {
+            bioPromptActive = true;
+            java.util.concurrent.Executor exec = cmd -> ui.post(cmd);
+            BiometricPrompt prompt = new BiometricPrompt.Builder(this)
+                    .setTitle("GAOGAO放映厅")
+                    .setSubtitle("指纹解锁，或点输密码")
+                    .setNegativeButton("输密码", exec, (d, w) -> bioPromptActive = false)
+                    .build();
+            prompt.authenticate(new CancellationSignal(), exec,
+                    new BiometricPrompt.AuthenticationCallback() {
+                @Override public void onAuthenticationSucceeded(
+                        BiometricPrompt.AuthenticationResult r) {
+                    bioPromptActive = false;
+                    if (locked) unlockApp();
+                }
+                @Override public void onAuthenticationError(int code, CharSequence msg) {
+                    bioPromptActive = false;
+                    if (code != 13 /* negative button */
+                            && code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                            && code != BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
+                        toast("指纹没通过，输密码吧");
+                }
+                @Override public void onAuthenticationFailed() {
+                    toast("指纹不对，再试一次");
+                }
+            });
+        } catch (Throwable t) {
+            bioPromptActive = false;
+        }
+    }
+    // Velo-style lock screen (layout only, user reference 2026-12-21):
+    // dark, app icon + name, PIN dots, big numeric keypad, bottom
+    // note + entered count + forgot-password, plus a fingerprint key.
     void showLockScreen() {
         stopVideo();
+        lockScreenVisible = true;
+        final StringBuilder pin = new StringBuilder();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(36), dp(24), dp(36), dp(24));
+        root.setPadding(dp(36), dp(36), dp(36), dp(24));
+        ImageView icon = new ImageView(this);
+        try { icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager())); }
+        catch (Throwable ignored) {}
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(72), dp(72));
+        ilp.gravity = Gravity.CENTER_HORIZONTAL;
+        icon.setLayoutParams(ilp);
+        root.addView(icon);
         TextView t = tv("GAOGAO放映厅", T_TITLE, TXT);
         t.getPaint().setFakeBoldText(true);
         t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(12), 0, 0);
         root.addView(t);
-        TextView sub = tv("输入 PIN 解锁", T_SMALL, SUB);
+        TextView sub = tv(bioEnabled() ? "输入密码或指纹解锁" : "输入密码解锁",
+                T_SMALL, SUB);
         sub.setGravity(Gravity.CENTER);
-        sub.setPadding(0, dp(8), 0, dp(18));
+        sub.setPadding(0, dp(6), 0, dp(20));
         root.addView(sub);
-        EditText e = field("PIN", "", true);
-        e.setInputType(InputType.TYPE_CLASS_NUMBER
-                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        e.setGravity(Gravity.CENTER);
-        root.addView(e);
-        Button b = btnPrimary("解锁");
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY));
-        blp.setMargins(0, dp(14), 0, 0);
-        b.setLayoutParams(blp);
-        b.setOnClickListener(v -> {
-            if (verifyPinInput(e.getText().toString().trim())) {
-                locked = false;
-                backgroundAt = 0;
-                showHome(curTab == 1 ? 1 : 0);
-            } else {
-                e.setText("");
-                toast("PIN 不对");
+        LinearLayout dots = new LinearLayout(this);
+        dots.setOrientation(LinearLayout.HORIZONTAL);
+        dots.setGravity(Gravity.CENTER);
+        root.addView(dots);
+        TextView entered = tv("已输入 0 位", T_CAPTION, FAINT);
+        entered.setGravity(Gravity.CENTER);
+        entered.setPadding(0, dp(12), 0, dp(18));
+        root.addView(entered);
+        Runnable drawDots = () -> {
+            dots.removeAllViews();
+            int n = Math.max(4, pin.length());
+            for (int i = 0; i < n; i++) {
+                TextView d = tv(i < pin.length() ? "●" : "○", 20,
+                        i < pin.length() ? TXT : FAINT);
+                d.setPadding(dp(7), 0, dp(7), 0);
+                dots.addView(d);
             }
-        });
-        root.addView(b);
-        TextView tip = tv("忘记 PIN 只能在系统设置里清除应用数据，"
-                + "会丢片源设置和已扫索引。", T_CAPTION, FAINT);
+            entered.setText("已输入 " + pin.length() + " 位");
+        };
+        drawDots.run();
+        String[] keys = {"1","2","3","4","5","6","7","8","9","指纹","0","⌫"};
+        for (int row = 0; row < 4; row++) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setGravity(Gravity.CENTER);
+            for (int col = 0; col < 3; col++) {
+                String k = keys[row * 3 + col];
+                Button b = btn(k);
+                b.setTextSize(k.length() > 1 ? 15 : 24);
+                b.setBackground(strokeBg(CARD2, CARD_LINE, R_PILL));
+                LinearLayout.LayoutParams blp =
+                        new LinearLayout.LayoutParams(dp(76), dp(76));
+                blp.setMargins(dp(10), dp(7), dp(10), dp(7));
+                b.setLayoutParams(blp);
+                if (k.equals("指纹")) {
+                    b.setEnabled(bioEnabled());
+                    b.setAlpha(bioEnabled() ? 1f : 0.35f);
+                    b.setOnClickListener(v -> promptFingerprint());
+                } else if (k.equals("⌫")) {
+                    b.setOnClickListener(v -> {
+                        if (pin.length() > 0) pin.deleteCharAt(pin.length() - 1);
+                        drawDots.run();
+                    });
+                } else {
+                    b.setOnClickListener(v -> {
+                        if (pin.length() >= 6) return;
+                        pin.append(k);
+                        drawDots.run();
+                        if (pin.length() >= 4 && verifyPinInput(pin.toString())) {
+                            unlockApp();
+                        } else if (pin.length() >= 6) {
+                            pin.setLength(0);
+                            drawDots.run();
+                            toast("密码不对");
+                        }
+                    });
+                }
+                r.addView(b);
+            }
+            root.addView(r);
+        }
+        TextView forgot = tv("忘记密码", T_SMALL, ACC);
+        forgot.setGravity(Gravity.CENTER);
+        forgot.setPadding(0, dp(20), 0, dp(6));
+        forgot.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("忘记密码")
+                .setMessage("只能在系统设置里清除应用数据才能进，"
+                        + "会丢片源设置和已扫索引。")
+                .setPositiveButton("知道了", null).show());
+        root.addView(forgot);
+        TextView tip = tv("退出再进入需解锁；指纹不可用时输密码。",
+                T_CAPTION, FAINT);
         tip.setGravity(Gravity.CENTER);
-        tip.setPadding(0, dp(16), 0, 0);
         root.addView(tip);
-        setContentView(root);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root);
+        setContentView(scroll);
         focusFirst(root);
+        if (bioEnabled()) ui.postDelayed(() -> promptFingerprint(), 400);
     }
-
 
     // ---------- In-app update via GitHub Releases (v0.4.15) ----------
     View updateCard() {
@@ -6748,8 +6904,11 @@ public class MainActivity extends Activity {
         controlsVisible = ctrl.visible;
         if (controls != null)
             controls.setVisibility(ctrl.visible ? View.VISIBLE : View.GONE);
-        if (!ctrl.visible && panelView != null)
+        if (!ctrl.visible && panelView != null) {
+            ui.removeCallbacksAndMessages("panel");
             panelView.setVisibility(View.GONE);
+            panelTitle = "";
+        }
     }
     void setControlsVisible(boolean show) {
         long now = System.currentTimeMillis();
@@ -6933,9 +7092,29 @@ public class MainActivity extends Activity {
         wasPlaying = false;
         showPlayer(target, resumeMs);
     }
+    boolean panelOpen() {
+        return panelView != null && panelView.getVisibility() == View.VISIBLE;
+    }
+    /** Close side panel (选集/线路/更多) and let controls auto-hide
+     *  again: an open panel keeps the layer resident, so a panel
+     *  that never closes also pins the controls forever (v0.7.13). */
+    void hidePanel() {
+        ui.removeCallbacksAndMessages("panel");
+        if (panelView != null) panelView.setVisibility(View.GONE);
+        panelTitle = "";
+        refreshControlsTimer();
+    }
+    void armPanelTimer() {
+        ui.removeCallbacksAndMessages("panel");
+        ui.postDelayed(() -> { if (panelOpen()) hidePanel(); },
+                "panel", 3000); // 3s idle: auto-collapse
+    }
     void showPanel(String title, java.util.List<String> labels,
                    java.util.List<Runnable> actions) {
         if (panelView == null || panelBox == null) return;
+        // Tapping 线路/选集/更多 again toggles its panel closed.
+        if (panelOpen() && title.equals(panelTitle)) { hidePanel(); return; }
+        panelTitle = title;
         panelBox.removeAllViews();
         TextView t = tv(title, T_SECTION, Color.WHITE);
         t.getPaint().setFakeBoldText(true);
@@ -6948,13 +7127,16 @@ public class MainActivity extends Activity {
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
             final int idx = i;
             b.setOnClickListener(v -> {
-                panelView.setVisibility(View.GONE);
+                hidePanel(); // selecting a line/episode closes panel
                 actions.get(idx).run();
             });
             b.setPadding(dp(12), dp(4), dp(12), dp(4));
             panelBox.addView(b, new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         }
         panelView.setVisibility(View.VISIBLE);
+        // Interacting with the panel (scroll/tap) resets idle timer.
+        panelView.setOnTouchListener((v, ev) -> { armPanelTimer(); return false; });
+        armPanelTimer();
         setControlsVisible(true);
         if (isTv()) panelBox.post(() -> {
             tvify(panelBox);
@@ -7952,6 +8134,15 @@ public class MainActivity extends Activity {
         root.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    // Tap outside the side panel closes it (panel and
+                    // buttons consume their own touches first, so
+                    // reaching root means empty video area).
+                    if (panelOpen()) {
+                        hidePanel();
+                        mode[0] = 4; // swallow: no tap-toggle/seek
+                        downX[0] = ev.getX(); downY[0] = lastY[0] = ev.getY();
+                        return true;
+                    }
                     downX[0] = ev.getX(); downY[0] = lastY[0] = ev.getY();
                     downAt[0] = System.currentTimeMillis(); mode[0] = 0; seekDelta[0] = 0;
                     // Touching pauses auto-hide and cancels a pending
@@ -8139,8 +8330,11 @@ public class MainActivity extends Activity {
      * before it is attempted, so the chain always terminates.
      */
     boolean tryAutoSwitch(Core.Item it, long resumeMs, TextView hint) {
-        if (it == null || !inPlayer) return false;
+        if (it == null) return false;
         boolean online = it.srcId != null && it.srcId.startsWith("online");
+        // Local lines need the player; online may still be resolving
+        // the play address on the detail page (resolve watchdog).
+        if (!online && !inPlayer) return false;
         if (online) {
             if (curOnlineSite == null || curOnlineVod == null) return false;
             List<Online.Line> lines = Online.parsePlayLines(
@@ -8200,11 +8394,13 @@ public class MainActivity extends Activity {
     /** Online resolve/parse failed while an auto-switch chain runs:
      *  keep walking lines; otherwise show the original message. */
     void onlineResolveFailed(String msg) {
+        resolveToken++; // resolve ended, watchdog stands down
         if (autoChainActive && playing != null
                 && tryAutoSwitch(playing, playResumeMs, playerHint)) return;
+        boolean wasChain = autoChainActive;
         autoChainActive = false;
         clearCrumbs();
-        toast(msg);
+        toast(wasChain ? msg + "；没有其他线路了，这集播不了，换个源试" : msg);
     }
     void startPlayer(Core.Item it, long resumeMs, Surface surface, TextView hint, TextView errTv) {
         crumb("7 startPlayer");
@@ -8474,6 +8670,7 @@ public class MainActivity extends Activity {
         releasePlayer();
         ui.removeCallbacks(tick);
         ui.removeCallbacksAndMessages("controls");
+        ui.removeCallbacksAndMessages("panel");
         ui.removeCallbacksAndMessages("tap");
         ui.removeCallbacksAndMessages("loading");
         ui.removeCallbacksAndMessages("orientwatch");
@@ -8507,8 +8704,8 @@ public class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (splashActive) { finishSplash(); return; }
-        if (panelView != null && panelView.getVisibility() == View.VISIBLE) {
-            panelView.setVisibility(View.GONE);
+        if (panelOpen()) {
+            hidePanel();
             if (playBtn != null) playBtn.requestFocus();
             return;
         }
@@ -8531,8 +8728,8 @@ public class MainActivity extends Activity {
             return super.dispatchKeyEvent(e);
         }
         if (!inPlayer || surfaceView == null) return super.dispatchKeyEvent(e);
-        boolean panelOpen = panelView != null
-                && panelView.getVisibility() == View.VISIBLE;
+        boolean panelOpen = panelOpen();
+        if (panelOpen && down) armPanelTimer();
         if (!down) {
             // Swallow key-up for keys we handle on down, so buttons do
             // not also fire a click on release.
@@ -9562,6 +9759,25 @@ public class MainActivity extends Activity {
         curOnlineSite = s; curOnlineVod = vod;
         curOnlineLine = line.name; curOnlineEp = ep.name;
         autoTried.add(onlineLineKey(s, vod, line.name, ep.name));
+        // Resolve watchdog (v0.7.13): py/type4/parse/sniff giving no
+        // address in 30s counts as this line dead -> auto-switch,
+        // instead of waiting on the detail page forever. Direct
+        // urls skip it (prepare watchdog covers them in-player).
+        final int rtok = ++resolveToken;
+        if (!Online.isDirectPlayable(ep.url)) {
+            ui.postDelayed(() -> {
+                if (rtok != resolveToken) return; // resolved / superseded
+                onlineGen++; // late resolve result must not play
+                crumb("11 解析超时 30s");
+                Core.Item stub = new Core.Item();
+                stub.srcId = "online:" + s.key; stub.srcName = s.name;
+                stub.title = vod.name; stub.fileName = ep.name;
+                if (tryAutoSwitch(stub, playResumeMs, playerHint)) return;
+                autoChainActive = false;
+                clearCrumbs();
+                toast("这条线路等了 30 秒没给出播放地址，没有其他线路了，这集播不了，换个源试");
+            }, "resolveTimeout", 30000);
+        }
         clearCrumbs();
         crumb("1 点播放 " + s.name + " " + ep.name);
         if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
@@ -9743,6 +9959,7 @@ public class MainActivity extends Activity {
         catch (Throwable t) { showPlayError("打开在线播放", t); }
     }
     void playOnlineDirectInner(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        resolveToken++; // address resolved, watchdog stands down
         Core.Item it = new Core.Item();
         it.title = vod.name;
         it.videoUrl = ep.url;
