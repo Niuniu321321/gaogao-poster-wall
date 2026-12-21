@@ -119,7 +119,14 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.11";
+    static final String APP_VERSION = "0.7.12";
+    // Poster decode widths (v0.7.12 海报清晰度): wall thumbs stay 360,
+    // detail hero/card fetch the original art at up to 2048 wide with
+    // its own cache key, never the 360/900 downscale (900 + JPEG85
+    // recompress looked soft on a 1080p+ phone, user 2026-12-21).
+    static final int POSTER_WALL_W = 360;
+    static final int POSTER_HERO_W = 2048;
+    static final int POSTER_CARD_W = 1080;
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -232,6 +239,18 @@ public class MainActivity extends Activity {
     Button scanBtn; // home banner scan/stop toggle
     MediaPlayer player; TextureView surfaceView; Surface playSurface; SurfaceTexture playST;
     Core.Item playing; boolean playerReady = false;
+    // Prepare timeout + auto line-switch (v0.7.12): if MediaPlayer
+    // never reaches prepared in 15s (or errors before prepared), try
+    // the next line of the same film/episode instead of black-screen
+    // waiting. Each line is tried at most once per manual play
+    // (autoTried), so a dead source can never loop forever.
+    static final int PREPARE_TIMEOUT_MS = 15000;
+    int playGen = 0; // invalidates stale player callbacks/timeouts
+    final java.util.Set<String> autoTried = new java.util.HashSet<>();
+    boolean autoChainActive = false; // an auto-switch chain is running
+    boolean onlineAutoPending = false; // next playOnline is auto, keep tried
+    Online.Site curOnlineSite; Online.Vod curOnlineVod;
+    String curOnlineLine = "", curOnlineEp = "";
     int lastRequestedOrient = -1; long lastOrientTapAt = 0, lastRotateTapAt = 0;
     final Core.OrientMachine orient = new Core.OrientMachine();
     OrientationEventListener orientListener;
@@ -5363,11 +5382,16 @@ public class MainActivity extends Activity {
         req.aspectWidth = aspectWidth;
         posterViews.put(iv, req);
         Bitmap cached = memCache.get(key);
-        if (cached == null) cached = memCache.get(it.posterUrl + "|900");
-        if (cached != null && maxW <= 900) {
+        if (cached == null && maxW <= 900)
+            cached = memCache.get(it.posterUrl + "|900");
+        if (cached == null && maxW <= POSTER_WALL_W)
+            cached = memCache.get(it.posterUrl + "|" + POSTER_HERO_W);
+        if (cached != null) {
             req.state = 2; setPosterBitmap(iv, cached, aspectWidth, true); return;
         }
-        Bitmap small = memCache.get(it.posterUrl + "|360");
+        // Interim face while the big decode runs: biggest smaller tier.
+        Bitmap small = maxW > 900 ? memCache.get(it.posterUrl + "|900") : null;
+        if (small == null) small = memCache.get(it.posterUrl + "|" + POSTER_WALL_W);
         if (small != null) setPosterBitmap(iv, small, aspectWidth, true);
         else setPosterBitmap(iv, plainFace ? plainDisc() : placeholder(it.title, 0),
                 aspectWidth, false);
@@ -5463,7 +5487,9 @@ public class MainActivity extends Activity {
     }
     void showPosterFailure(ImageView iv, PosterReq req) {
         if (req.plainFace) { iv.setImageBitmap(plainDisc()); return; }
-        Bitmap small = memCache.get(req.item.posterUrl + "|360");
+        Bitmap small = req.maxW > 900
+                ? memCache.get(req.item.posterUrl + "|900") : null;
+        if (small == null) small = memCache.get(req.item.posterUrl + "|360");
         if (small != null && req.maxW > 360) {
             setPosterBitmap(iv, small, req.aspectWidth, true);
             return;
@@ -5487,7 +5513,7 @@ public class MainActivity extends Activity {
                 if (b != null) return b;
                 f.delete(); // corrupt cache entry: refetch below
             }
-            File alt = new File(getCacheDir(), "p_" + md5(it.posterUrl + "|" + (maxW > 360 ? 360 : 900)));
+            File alt = new File(getCacheDir(), "p_" + md5(it.posterUrl + "|" + POSTER_HERO_W));
             if (alt.exists() && maxW <= 360) {
                 Bitmap b = decodeFileSampled(alt, maxW);
                 if (b != null) return b;
@@ -5526,14 +5552,19 @@ public class MainActivity extends Activity {
                 }
                 code = c.getResponseCode();
                 if (code == 200) {
-                    byte[] data = readBytes(c.getInputStream(), 16_000_000);
+                    byte[] data = readBytes(c.getInputStream(), maxW > 360 ? 32_000_000 : 16_000_000);
                     Bitmap bmp = decodeSampled(data, maxW);
                     if (bmp != null) {
                         bmp = scaleDown(bmp, maxW);
                         try {
                             File f = new File(getCacheDir(), "p_" + md5(key));
                             FileOutputStream fos = new FileOutputStream(f);
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos); fos.close();
+                            // Big tiers keep the ORIGINAL bytes: a JPEG85
+                            // recompress of a downscale was half the
+                            // softness. Wall thumbs stay small JPEGs.
+                            if (maxW > 360) fos.write(data);
+                            else bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+                            fos.close();
                         } catch (Exception ignored) {}
                         return bmp;
                     }
@@ -5544,11 +5575,11 @@ public class MainActivity extends Activity {
                 catch (InterruptedException ignored) {}
             }
         }
-        // Network failed: the other cached size (list 360 <-> detail 900)
-        // still beats a placeholder.
+        // Network failed: a smaller cached tier still beats a
+        // placeholder (wall <- hero original, hero/card <- old 900).
         try {
             File alt = new File(getCacheDir(),
-                    "p_" + md5(it.posterUrl + "|" + (maxW > 360 ? 360 : 900)));
+                    "p_" + md5(it.posterUrl + "|" + (maxW > 900 ? 900 : POSTER_HERO_W)));
             if (alt.exists()) return decodeFileSampled(alt, maxW);
         } catch (Exception ignored) {}
         return null;
@@ -5562,8 +5593,11 @@ public class MainActivity extends Activity {
         if (o.outWidth <= 0 || o.outHeight <= 0) return null;
         int maxH = maxW * 2;
         int sample = 1;
+        // Only halve while BOTH dims stay at/above target: the old ||
+        // halved width below maxW for tall posters, then scaleDown
+        // could not bring the detail back (v0.7.12).
         while (o.outWidth / (sample * 2) >= maxW
-                || o.outHeight / (sample * 2) >= maxH) sample *= 2;
+                && o.outHeight / (sample * 2) >= maxW) sample *= 2;
         o.inJustDecodeBounds = false; o.inSampleSize = sample;
         Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
         return b == null ? null : scaleDown(b, maxW);
@@ -5575,8 +5609,11 @@ public class MainActivity extends Activity {
         if (o.outWidth <= 0 || o.outHeight <= 0) return null;
         int maxH = maxW * 2;
         int sample = 1;
+        // Only halve while BOTH dims stay at/above target: the old ||
+        // halved width below maxW for tall posters, then scaleDown
+        // could not bring the detail back (v0.7.12).
         while (o.outWidth / (sample * 2) >= maxW
-                || o.outHeight / (sample * 2) >= maxH) sample *= 2;
+                && o.outHeight / (sample * 2) >= maxW) sample *= 2;
         o.inJustDecodeBounds = false; o.inSampleSize = sample;
         Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), o);
         return b == null ? null : scaleDown(b, maxW);
@@ -5804,9 +5841,7 @@ public class MainActivity extends Activity {
         Bitmap heroCached = null;
         if (hasPic) {
             heroCached = posterItem.demo ? demoPoster(posterItem)
-                    : memCache.get(heroUrl + "|900");
-            if (heroCached == null && !posterItem.demo)
-                heroCached = memCache.get(heroUrl + "|360");
+                    : memCache.get(heroUrl + "|" + POSTER_HERO_W);
         }
         if (hasPic) {
             ImageView bg = new ImageView(this);
@@ -5822,7 +5857,7 @@ public class MainActivity extends Activity {
             Bitmap cached = heroCached;
             if (cached != null) setHeroArt(bg, cached);
             else {
-                int heroW = 900; // sharp hero needs the big decode either way
+                int heroW = POSTER_HERO_W; // original art, own cache key
                 loadPoster(heroItem, bg, heroW, true);
                 String key = heroUrl + "|" + heroW;
                 for (int d : new int[]{700, 1800, 3500, 7000})
@@ -5830,8 +5865,7 @@ public class MainActivity extends Activity {
                         try {
                             if (!bg.isAttachedToWindow() || !key.equals(bg.getTag()))
                                 return;
-                            Bitmap b = memCache.get(heroUrl + "|900");
-                            if (b == null) b = memCache.get(key);
+                            Bitmap b = memCache.get(key);
                             if (b != null && !b.isRecycled()) {
                                 posterViews.remove(bg); setHeroArt(bg, b);
                             } else if (d == 3500) {
@@ -5869,11 +5903,9 @@ public class MainActivity extends Activity {
             if (wantPosterCard) {
                 detailHeroPosterCard = true;
                 Bitmap pc = posterItem.demo ? demoPoster(posterItem)
-                        : memCache.get(posterItem.posterUrl + "|360");
-                if (pc == null && !posterItem.demo)
-                    pc = memCache.get(posterItem.posterUrl + "|900");
+                        : memCache.get(posterItem.posterUrl + "|" + POSTER_CARD_W);
                 if (pc != null && !pc.isRecycled()) card.setImageBitmap(pc);
-                else loadPoster(posterItem, card, 360, true);
+                else loadPoster(posterItem, card, POSTER_CARD_W, true);
             }
         }
         View shade = new View(this);
@@ -6677,13 +6709,15 @@ public class MainActivity extends Activity {
         if (loadTv == null) return;
         long waited = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
         if (!playerReady && waited >= 15) {
+            // Prepare watchdog fires at 15s and auto-switches line;
+            // this text only covers the brief gap / resolve phase.
             if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
             loadTv.setVisibility(View.VISIBLE);
             loadTv.setText("等了 " + waited + " 秒还没开始播\n"
-                    + "可能是格式不支持（mkv/rmvb/HDR 常见），或 CD2 没开、网络慢。\n"
-                    + "可以点重试，或用其他播放器打开。");
-            if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
-            if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+                    + "这条线路可能播不了，正在自动换下一条；\n"
+                    + "没有其他线路会退回详情。");
+            if (retryBtn != null) retryBtn.setVisibility(View.GONE);
+            if (externalBtn != null) externalBtn.setVisibility(View.GONE);
         } else if (bufferingNow && playerReady) {
             if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
             loadTv.setVisibility(View.VISIBLE);
@@ -7266,7 +7300,24 @@ public class MainActivity extends Activity {
         Button ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
         if (ok != null) ok.setTextColor(ACC);
     }
+    // Manual play entry: a fresh auto-switch chain (every line may be
+    // tried once from here). Auto-switch and online-direct entries go
+    // through showPlayerKeep so the tried set survives the switch.
     void showPlayer(Core.Item it, long resumeMs) {
+        autoTried.clear();
+        autoChainActive = false;
+        if (it != null && it.videoUrl != null) autoTried.add(it.videoUrl);
+        if (it == null || it.srcId == null || !it.srcId.startsWith("online")) {
+            curOnlineSite = null; curOnlineVod = null;
+            curOnlineLine = ""; curOnlineEp = "";
+        }
+        showPlayerGuarded(it, resumeMs);
+    }
+    void showPlayerKeep(Core.Item it, long resumeMs) {
+        if (it != null && it.videoUrl != null) autoTried.add(it.videoUrl);
+        showPlayerGuarded(it, resumeMs);
+    }
+    void showPlayerGuarded(Core.Item it, long resumeMs) {
         if (it == null || it.videoUrl == null || it.videoUrl.isEmpty()) {
             showPlayError("点播放", new IllegalStateException("播放地址为空"));
             return;
@@ -7381,6 +7432,12 @@ public class MainActivity extends Activity {
         root.addView(loadBox, loadingLayoutParams());
         retryBtn.setOnClickListener(v -> {
             errTv.setVisibility(View.GONE);
+            // Manual retry: fresh chain, lines may be tried again.
+            autoTried.clear(); autoChainActive = false;
+            autoTried.add(it.videoUrl);
+            if (curOnlineSite != null && curOnlineVod != null)
+                autoTried.add(onlineLineKey(curOnlineSite, curOnlineVod,
+                        curOnlineLine, curOnlineEp));
             if (surfaceView != null && surfaceView.isAvailable())
                 startPlayer(it, playerReady ? safePos() : playResumeMs,
                         surfaceFor(surfaceView.getSurfaceTexture()), hint, errTv);
@@ -7444,7 +7501,7 @@ public class MainActivity extends Activity {
         discCol.setVisibility(View.GONE);
         root.addView(discCol, discLayoutParams());
         if (!it.demo && it.posterUrl.isEmpty()) discImage.setImageBitmap(plainDisc());
-        else loadPoster(it, discImage, 720, true);
+        else loadPoster(it, discImage, POSTER_CARD_W, true);
 
         // ---- Visible control layer (reference layout) ----
         FrameLayout ctl = new FrameLayout(this);
@@ -8071,8 +8128,88 @@ public class MainActivity extends Activity {
         playST = st;
         return new Surface(st);
     }
+    String onlineLineKey(Online.Site s, Online.Vod vod, String line, String ep) {
+        return "on|" + s.key + "|" + vod.id + "|" + line + "|" + ep;
+    }
+    /**
+     * Current line died before prepared (timeout / error / bad url):
+     * switch to the next untried line of the same film/episode.
+     * Returns false when no untried line is left (caller then shows
+     * the failure / returns to detail). Every line is marked tried
+     * before it is attempted, so the chain always terminates.
+     */
+    boolean tryAutoSwitch(Core.Item it, long resumeMs, TextView hint) {
+        if (it == null || !inPlayer) return false;
+        boolean online = it.srcId != null && it.srcId.startsWith("online");
+        if (online) {
+            if (curOnlineSite == null || curOnlineVod == null) return false;
+            List<Online.Line> lines = Online.parsePlayLines(
+                    curOnlineVod.playFrom, curOnlineVod.playUrl);
+            int epIdx = -1; // same-index fallback if ep names differ
+            for (Online.Line l : lines) if (l.name.equals(curOnlineLine))
+                for (int i = 0; i < l.episodes.size(); i++)
+                    if (l.episodes.get(i).name.equals(curOnlineEp)) epIdx = i;
+            for (Online.Line line : lines) {
+                String key = onlineLineKey(curOnlineSite, curOnlineVod,
+                        line.name, curOnlineEp);
+                if (autoTried.contains(key)) continue;
+                Online.Episode ep = null;
+                for (Online.Episode e : line.episodes)
+                    if (e.name.equals(curOnlineEp)) { ep = e; break; }
+                if (ep == null && epIdx >= 0 && epIdx < line.episodes.size())
+                    ep = line.episodes.get(epIdx);
+                if (ep == null) continue; // this line lacks the episode
+                autoTried.add(key);
+                curOnlineLine = line.name;
+                autoChainActive = true;
+                onlineAutoPending = true;
+                onlineResumePos = resumeMs;
+                onlineResumeEp = curOnlineEp;
+                playGen++; // stale callbacks of the dead player: ignore
+                ui.removeCallbacksAndMessages("prepareTimeout");
+                releasePlayer();
+                loadStartedAt = System.currentTimeMillis();
+                toast("这条线路播不了，正在换下一条（" + line.name + "）…");
+                if (hint != null) {
+                    hint.setText("这条线路播不了，正在换下一条…");
+                    hint.setVisibility(View.VISIBLE);
+                }
+                crumb("11 自动换线 -> " + line.name);
+                playOnline(curOnlineSite, curOnlineVod, line, ep);
+                return true;
+            }
+            return false;
+        }
+        for (Core.Item cand : lineCandidates(it)) {
+            if (cand.videoUrl == null || autoTried.contains(cand.videoUrl))
+                continue;
+            autoTried.add(cand.videoUrl);
+            if (Core.isIso(cand.fileName)) continue; // native player: no
+            autoChainActive = true;
+            playGen++;
+            ui.removeCallbacksAndMessages("prepareTimeout");
+            releasePlayer();
+            wasPlaying = false;
+            toast("这条线路播不了，正在换下一条…");
+            crumb("11 自动换线 -> " + cand.fileName);
+            showPlayerKeep(cand, resumeMs);
+            return true;
+        }
+        return false;
+    }
+    /** Online resolve/parse failed while an auto-switch chain runs:
+     *  keep walking lines; otherwise show the original message. */
+    void onlineResolveFailed(String msg) {
+        if (autoChainActive && playing != null
+                && tryAutoSwitch(playing, playResumeMs, playerHint)) return;
+        autoChainActive = false;
+        clearCrumbs();
+        toast(msg);
+    }
     void startPlayer(Core.Item it, long resumeMs, Surface surface, TextView hint, TextView errTv) {
         crumb("7 startPlayer");
+        final int gen = ++playGen;
+        ui.removeCallbacksAndMessages("prepareTimeout");
         releasePlayer();
         playerReady = false; playResumeMs = resumeMs;
         hint.setVisibility(View.GONE);
@@ -8110,6 +8247,9 @@ public class MainActivity extends Activity {
             crumb("9 setDataSource");
             player.setDataSource(this, Uri.parse(dataUrl), headers);
             player.setOnPreparedListener(mp -> {
+                if (gen != playGen || mp != player) return; // stale player
+                ui.removeCallbacksAndMessages("prepareTimeout");
+                autoChainActive = false;
                 clearCrumbs(); // playback reached prepared: log served
                 playerReady = true;
                 playbackStarted = true;
@@ -8158,6 +8298,12 @@ public class MainActivity extends Activity {
                 return true;
             });
             player.setOnErrorListener((mp, what, extra) -> {
+                if (gen != playGen || mp != player) return true; // stale
+                ui.removeCallbacksAndMessages("prepareTimeout");
+                // Died before prepared: walk to the next line first.
+                if (!playerReady && tryAutoSwitch(it, resumeMs, hint))
+                    return true;
+                autoChainActive = false;
                 clearCrumbs(); // handled error, not a silent death
                 playerReady = false;
                 stopLoading();
@@ -8194,7 +8340,26 @@ public class MainActivity extends Activity {
             crumb("10 prepareAsync 调用");
             player.prepareAsync();
             crumb("10b prepareAsync 已返回，等 prepared");
+            // Prepare watchdog (v0.7.12): 15s with no prepared means
+            // this line is dead (CDN refuses / link expired / codec):
+            // switch line automatically, or tell the user and go
+            // back to detail instead of black-screen waiting.
+            final MediaPlayer mpRef = player;
+            ui.postDelayed(() -> {
+                if (gen != playGen || player != mpRef || playerReady
+                        || !inPlayer) return;
+                crumb("11 prepare 超时 " + (PREPARE_TIMEOUT_MS / 1000) + "s");
+                if (tryAutoSwitch(it, resumeMs, hint)) return;
+                autoChainActive = false;
+                clearCrumbs(); // handled: no diagnostic popup next launch
+                toast("这条线路播不了（等了 " + (PREPARE_TIMEOUT_MS / 1000)
+                        + " 秒没开始），没有其他线路了");
+                handlePlayerBack();
+            }, "prepareTimeout", PREPARE_TIMEOUT_MS);
         } catch (Exception e) {
+            ui.removeCallbacksAndMessages("prepareTimeout");
+            if (tryAutoSwitch(it, resumeMs, hint)) return;
+            autoChainActive = false;
             stopLoading();
             if (discCol != null) discCol.setVisibility(View.GONE);
             if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
@@ -8274,6 +8439,7 @@ public class MainActivity extends Activity {
         if (surfaceView.getRotation() != rotateDeg) surfaceView.setRotation(rotateDeg);
     }
     void releasePlayer() {
+        ui.removeCallbacksAndMessages("prepareTimeout");
         if (player != null) {
             try { player.release(); } catch (Exception ignored) {}
             player = null; playerReady = false;
@@ -8302,6 +8468,9 @@ public class MainActivity extends Activity {
     }
     void stopVideo() {
         savePos();
+        playGen++; // invalidate pending prepare timeout / callbacks
+        onlineGen++; // a resolve finishing after backing out must not play
+        autoChainActive = false;
         releasePlayer();
         ui.removeCallbacks(tick);
         ui.removeCallbacksAndMessages("controls");
@@ -9386,6 +9555,13 @@ public class MainActivity extends Activity {
         catch (Throwable t) { showPlayError("打开在线播放", t); }
     }
     void playOnlineInner(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
+        // Manual online play starts a fresh auto-switch chain; an
+        // auto-switch re-entry keeps the tried set (v0.7.12).
+        if (onlineAutoPending) onlineAutoPending = false;
+        else { autoTried.clear(); autoChainActive = false; }
+        curOnlineSite = s; curOnlineVod = vod;
+        curOnlineLine = line.name; curOnlineEp = ep.name;
+        autoTried.add(onlineLineKey(s, vod, line.name, ep.name));
         clearCrumbs();
         crumb("1 点播放 " + s.name + " " + ep.name);
         if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
@@ -9401,12 +9577,12 @@ public class MainActivity extends Activity {
                     Online.PlayResult r = Online.parsePlayResult(body);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
-                        if (r.url.isEmpty()) { clearCrumbs(); toast("py 源没给出播放地址"); return; }
+                        if (r.url.isEmpty()) { onlineResolveFailed("py 源没给出播放地址，换条线路或换个源试"); return; }
                         resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
                     ui.post(() -> { if (gen == onlineGen)
-                        toast("要播放地址失败：" + e.getMessage()); });
+                        onlineResolveFailed("要播放地址失败：" + e.getMessage()); });
                 }
             });
             return;
@@ -9422,12 +9598,12 @@ public class MainActivity extends Activity {
                     Online.PlayResult r = Online.parsePlayResult(body);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
-                        if (r.url.isEmpty()) { toast("服务没给出播放地址"); return; }
+                        if (r.url.isEmpty()) { onlineResolveFailed("服务没给出播放地址，换条线路或换个源试"); return; }
                         resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
                     ui.post(() -> { if (gen == onlineGen)
-                        toast("要播放地址失败（" + e.getMessage() + "）：先开 drpy-node 再试"); });
+                        onlineResolveFailed("要播放地址失败（" + e.getMessage() + "）：先开 drpy-node 再试"); });
                 }
             });
             return;
@@ -9474,10 +9650,10 @@ public class MainActivity extends Activity {
                         Online.Episode real = new Online.Episode();
                         real.name = ep.name; real.url = found;
                         playOnlineDirect(s, vod, line, real);
-                    } else toast("解析失败：配置里的解析接口和页面嗅探都没拿到直链，"
+                    } else onlineResolveFailed("解析失败：配置里的解析接口和页面嗅探都没拿到直链，"
                             + "换条线路或换个源试");
                 });
-            } else toast("解析失败：没拿到直链，换条线路或换个源试");
+            } else onlineResolveFailed("解析失败：没拿到直链，换条线路或换个源试");
             return;
         }
         Online.Parse p = cands.get(idx);
@@ -9575,7 +9751,17 @@ public class MainActivity extends Activity {
         it.category = line.name;
         it.srcId = "online:" + s.key;
         it.srcName = s.name;
-        onlineReturn = () -> showOnlineDetail(s, vod);
+        curOnlineSite = s; curOnlineVod = vod;
+        curOnlineLine = line.name; curOnlineEp = ep.name;
+        onlineReturn = () -> {
+            // Land back on the line last tried (auto-switch may have
+            // walked past the line the user originally picked).
+            List<Online.Line> ls = Online.parsePlayLines(vod.playFrom, vod.playUrl);
+            int idx = 0;
+            for (int i = 0; i < ls.size(); i++)
+                if (ls.get(i).name.equals(curOnlineLine)) idx = i;
+            showOnlineDetail(s, vod, idx);
+        };
         prefs.edit().putString("online_last_" + md5(s.key + "|" + vod.id),
                 line.name + "\u0001" + ep.name + "\u0001" + ep.url).apply();
         long pos = safeLong("pos_" + md5(ep.url), 0);
@@ -9588,7 +9774,7 @@ public class MainActivity extends Activity {
         try { memCache.trimToSize(memCache.maxSize() / 4); } catch (Throwable ignored) {}
         try { placeholderCache.clear(); } catch (Throwable ignored) {}
         PySpider.releaseCache(this);
-        showPlayer(it, pos > 5000 ? pos : 0);
+        showPlayerKeep(it, pos > 5000 ? pos : 0);
     }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
