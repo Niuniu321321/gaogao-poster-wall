@@ -892,6 +892,13 @@ public class TestCore {
         check(Core.lastCrumb("1 a\n2 b\n").equals("2 b"), "last crumb");
         check(Core.lastCrumb(null).isEmpty(), "last crumb null");
         check(Core.lastCrumb("").isEmpty(), "last crumb empty");
+        java.util.List<String[]> mc = Core.mirrorCandidates(
+                "https://github.com/a/b/releases/download/v1/x.apk");
+        check(mc.size() == 5, "mirrors count");
+        check(mc.get(0)[1].startsWith("https://github.com/"), "mirrors direct first");
+        check(mc.get(1)[1].equals("https://ghfast.top/https://github.com/a/b/releases/download/v1/x.apk"), "mirrors prefix");
+        check(Core.mirrorCandidates("https://example.com/x.apk").size() == 1, "mirrors non-github");
+        check(Core.mirrorCandidates("").isEmpty() && Core.mirrorCandidates(null).isEmpty(), "mirrors empty");
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

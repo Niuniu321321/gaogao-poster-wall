@@ -1981,6 +1981,26 @@ public class Core {
         if (code == 404) return "还没有发布版（404），稍后再试。";
         return "检查更新失败：GitHub 返回 " + code + "，稍后再试。";
     }
+    // Update download mirrors (v0.7.10): GitHub direct is slow on some
+    // networks, so race public acceleration prefixes and fall back in
+    // order. Mirrors are untrusted transport only; the APK is verified
+    // (size/PK/signature) before install. Each entry: {lineName, url}.
+    public static java.util.List<String[]> mirrorCandidates(String apkUrl) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        if (apkUrl == null || apkUrl.trim().isEmpty()) return out;
+        String u = apkUrl.trim();
+        out.add(new String[]{"GitHub直连", u});
+        if (u.contains("github.com/") || u.contains("githubusercontent.com/")) {
+            String[][] mirrors = {
+                {"加速线路1", "https://ghfast.top/"},
+                {"加速线路2", "https://gh-proxy.com/"},
+                {"加速线路3", "https://gh.llkk.cc/"},
+                {"加速线路4", "https://mirror.ghproxy.com/"},
+            };
+            for (String[] m : mirrors) out.add(new String[]{m[0], m[1] + u});
+        }
+        return out;
+    }
     // Minimal JSON string-field reader (GitHub Release payload only):
     // finds "key" : "..." at/after `from`, returns unescaped value or null.
     static String jsonStringField(String json, String key, int from) {

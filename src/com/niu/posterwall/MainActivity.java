@@ -119,7 +119,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.9";
+    static final String APP_VERSION = "0.7.10";
     static final String UPDATE_API =
             "https://api.github.com/repos/Niuniu321321/gaogao-poster-wall/releases/latest";
     static final String UPDATE_PAGE =
@@ -2595,8 +2595,17 @@ public class MainActivity extends Activity {
                 + "。新版发在 GitHub，点检查更新就能下载覆盖安装，"
                 + "设置、已扫索引、收藏和进度都保留。", T_SMALL, SUB);
         sub.setLineSpacing(dp(3), 1.1f);
-        sub.setPadding(dp(2), 0, dp(2), dp(8));
+        sub.setPadding(dp(2), 0, dp(2), dp(4));
         card.addView(sub);
+        String lastLine = prefs == null ? ""
+                : prefs.getString("update_line", "");
+        TextView lineTv = tv("下载线路：自动竞速（GitHub直连+加速镜像，"
+                + "失败自动切换，装前校验签名）"
+                + (lastLine.isEmpty() ? "" : "\n上次走：" + lastLine),
+                T_CAPTION, FAINT);
+        lineTv.setLineSpacing(dp(3), 1.1f);
+        lineTv.setPadding(dp(2), 0, dp(2), dp(8));
+        card.addView(lineTv);
         final TextView status = tv(updateStatus, T_SMALL, SUB);
         updateStatusTv = status;
         status.setLineSpacing(dp(3), 1.1f);
@@ -2699,6 +2708,111 @@ public class MainActivity extends Activity {
             }
         });
     }
+    // Open a URL following redirects manually (mirror prefixes 302 to
+    // the real asset). Returns a connected 200/206 connection.
+    HttpURLConnection openFollow(String url, int connectMs, int readMs,
+            String range) throws Exception {
+        String u = url;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+            c.setConnectTimeout(connectMs); c.setReadTimeout(readMs);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "GaodaPosterWall/" + APP_VERSION);
+            if (range != null) c.setRequestProperty("Range", range);
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303
+                    || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.isEmpty())
+                    throw new java.io.IOException("redirect without location");
+                u = new URL(new URL(u), loc).toString();
+                continue;
+            }
+            if (code != 200 && code != 206) {
+                c.disconnect();
+                throw new java.io.IOException("HTTP " + code);
+            }
+            return c;
+        }
+        throw new java.io.IOException("too many redirects");
+    }
+    // Race mirrors: probe first 32KB of each in parallel, fastest first;
+    // unreachable lines go last (still tried as fallback).
+    java.util.List<String[]> raceMirrors(java.util.List<String[]> cands) {
+        if (cands.size() <= 1) return cands;
+        final long[] ms = new long[cands.size()];
+        java.util.Arrays.fill(ms, Long.MAX_VALUE);
+        ExecutorService race = Executors.newFixedThreadPool(cands.size());
+        java.util.List<java.util.concurrent.Future<?>> futs =
+                new java.util.ArrayList<>();
+        for (int i = 0; i < cands.size(); i++) {
+            final int idx = i;
+            futs.add(race.submit(() -> {
+                long t0 = System.currentTimeMillis();
+                try {
+                    HttpURLConnection c = openFollow(cands.get(idx)[1],
+                            6000, 8000, "bytes=0-32767");
+                    try (InputStream in = c.getInputStream()) {
+                        byte[] buf = new byte[8192]; int n, got = 0;
+                        int b0 = in.read(), b1 = in.read();
+                        if (b0 != 'P' || b1 != 'K')
+                            throw new java.io.IOException("not apk");
+                        got = 2;
+                        while (got < 32768 && (n = in.read(buf)) > 0) got += n;
+                    } finally { c.disconnect(); }
+                    ms[idx] = Math.max(1, System.currentTimeMillis() - t0);
+                } catch (Exception e) { ms[idx] = Long.MAX_VALUE; }
+                return null;
+            }));
+        }
+        for (java.util.concurrent.Future<?> f : futs) {
+            try { f.get(12, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (Exception e) { /* probe timeout: line stays last */ }
+        }
+        race.shutdownNow();
+        Integer[] order = new Integer[cands.size()];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, (a, b) -> Long.compare(ms[a], ms[b]));
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        for (int i : order) out.add(cands.get(i));
+        return out;
+    }
+    // Verify a downloaded APK before install: package name must be ours
+    // and signing certificate must match the running app, so an
+    // untrusted mirror cannot swap the package.
+    boolean verifyApkSignature(File f) {
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            int flags = android.os.Build.VERSION.SDK_INT >= 28
+                    ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    : android.content.pm.PackageManager.GET_SIGNATURES;
+            android.content.pm.PackageInfo cur =
+                    pm.getPackageInfo(getPackageName(), flags);
+            android.content.pm.PackageInfo arc =
+                    pm.getPackageArchiveInfo(f.getAbsolutePath(), flags);
+            if (arc == null || !getPackageName().equals(arc.packageName))
+                return false;
+            java.util.Set<String> a = certSet(cur), b = certSet(arc);
+            return !a.isEmpty() && a.equals(b);
+        } catch (Exception e) { return false; }
+    }
+    java.util.Set<String> certSet(android.content.pm.PackageInfo pi) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 28
+                    && pi.signingInfo != null) {
+                android.content.pm.Signature[] sigs =
+                        pi.signingInfo.getApkContentsSigners();
+                if (sigs != null) for (android.content.pm.Signature sg : sigs)
+                    out.add(sg.toCharsString());
+            } else if (pi.signatures != null) {
+                for (android.content.pm.Signature sg : pi.signatures)
+                    out.add(sg.toCharsString());
+            }
+        } catch (Exception e) { /* empty set fails verification */ }
+        return out;
+    }
     void downloadAndInstall(Core.ReleaseInfo r) {
         if (updateBusy || r == null || r.apkUrl.isEmpty()) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
@@ -2713,93 +2827,96 @@ public class MainActivity extends Activity {
             return;
         }
         updateBusy = true;
-        setUpdateStatus("正在下载 " + r.tag + "…", true);
+        setUpdateStatus("正在测速选线路…", true);
         pool.execute(() -> {
-            File part = null;
-            try {
-                String url = r.apkUrl;
-                HttpURLConnection c = null;
-                for (int hop = 0; hop < 6; hop++) {
-                    c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(15000); c.setReadTimeout(30000);
-                    c.setInstanceFollowRedirects(false);
-                    c.setRequestProperty("User-Agent",
-                            "GaodaPosterWall/" + APP_VERSION);
-                    int code = c.getResponseCode();
-                    if (code == 301 || code == 302 || code == 303
-                            || code == 307 || code == 308) {
-                        String loc = c.getHeaderField("Location");
-                        c.disconnect();
-                        if (loc == null || loc.isEmpty())
-                            throw new java.io.IOException("redirect without location");
-                        url = new URL(new URL(url), loc).toString();
-                        continue;
-                    }
-                    if (code != 200)
-                        throw new java.io.IOException("HTTP " + code);
-                    break;
-                }
-                if (c == null) throw new java.io.IOException("no connection");
-                long total = c.getContentLengthLong();
-                if (total <= 0) total = r.apkSize;
-                File dir = ApkProvider.updateDir(this);
-                String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
-                File out = new File(dir, "gaogao-poster-wall-" + safeTag + ".apk");
-                part = new File(dir, out.getName() + ".part");
-                long done = 0; long lastUi = 0;
-                try (InputStream in = c.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(part)) {
-                    byte[] buf = new byte[65536]; int n;
-                    while ((n = in.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
-                        done += n;
-                        long now = System.currentTimeMillis();
-                        if (now - lastUi > 400) {
-                            lastUi = now;
-                            final long d = done, tt = total;
-                            setUpdateStatus("正在下载 " + r.tag + "："
-                                    + fmtBytes(d)
-                                    + (tt > 0 ? " / " + fmtBytes(tt)
-                                            + "（" + (d * 100 / tt) + "%）" : ""));
+            File dir = ApkProvider.updateDir(this);
+            String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
+            File out = new File(dir, "gaogao-poster-wall-" + safeTag + ".apk");
+            File part = new File(dir, out.getName() + ".part");
+            java.util.List<String[]> lines =
+                    raceMirrors(Core.mirrorCandidates(r.apkUrl));
+            String lastErr = "";
+            for (int li = 0; li < lines.size(); li++) {
+                String lineName = lines.get(li)[0];
+                try {
+                    setUpdateStatus("正在下载 " + r.tag + "（" + lineName
+                            + (lines.size() > 1
+                                    ? "，线路 " + (li + 1) + "/" + lines.size()
+                                    : "") + "）…");
+                    HttpURLConnection c = openFollow(lines.get(li)[1],
+                            12000, 20000, null);
+                    long total = c.getContentLengthLong();
+                    if (total <= 0) total = r.apkSize;
+                    long done = 0, lastUi = 0, t0 = System.currentTimeMillis();
+                    try (InputStream in = c.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(part)) {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            done += n;
+                            long now = System.currentTimeMillis();
+                            if (now - lastUi > 400) {
+                                lastUi = now;
+                                final long d = done, tt = total;
+                                long secs = Math.max(1, (now - t0) / 1000);
+                                setUpdateStatus("正在下载 " + r.tag + "（"
+                                        + lineName + "）："
+                                        + fmtBytes(d)
+                                        + (tt > 0 ? " / " + fmtBytes(tt)
+                                                + "（" + (d * 100 / tt) + "%）"
+                                                : "")
+                                        + " · " + fmtBytes(d / secs) + "/s");
+                            }
                         }
+                    } finally { c.disconnect(); }
+                    if (done <= 0 || part.length() <= 0)
+                        throw new java.io.IOException("empty download");
+                    if (r.apkSize > 0 && done != r.apkSize)
+                        throw new java.io.IOException(
+                                "size mismatch " + done + "/" + r.apkSize);
+                    if (total > 0 && done != total)
+                        throw new java.io.IOException(
+                                "size mismatch " + done + "/" + total);
+                    try (FileInputStream fis = new FileInputStream(part)) {
+                        if (fis.read() != 'P' || fis.read() != 'K')
+                            throw new java.io.IOException("not an apk");
                     }
+                    if (!verifyApkSignature(part))
+                        throw new java.io.IOException("签名校验不通过");
+                    if (out.exists()) out.delete();
+                    if (!part.renameTo(out))
+                        throw new java.io.IOException("rename failed");
+                    if (prefs != null) prefs.edit()
+                            .putString("update_line", lineName).apply();
+                    updateBusy = false;
+                    setUpdateStatus("下载完成（" + lineName
+                            + "，签名校验通过），正在拉起安装器…"
+                            + "覆盖安装保留设置和已扫库。", true);
+                    ui.post(() -> {
+                        try {
+                            Intent it = new Intent(Intent.ACTION_VIEW);
+                            it.setDataAndType(ApkProvider.uriFor(out),
+                                    ApkProvider.APK_MIME);
+                            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(it);
+                        } catch (Exception e) {
+                            setUpdateStatus("拉起安装器失败，复制下载页链接"
+                                    + "手动下载安装。", true);
+                        }
+                    });
+                    return;
+                } catch (Exception e) {
+                    lastErr = lineName + "：" + e.getMessage();
+                    part.delete();
+                    if (li + 1 < lines.size())
+                        setUpdateStatus(lineName + " 失败，切换 "
+                                + lines.get(li + 1)[0] + " 重试…");
                 }
-                if (done <= 0 || part.length() <= 0)
-                    throw new java.io.IOException("empty download");
-                if (total > 0 && done != total)
-                    throw new java.io.IOException(
-                            "size mismatch " + done + "/" + total);
-                // APK is a zip: first two bytes must be 'P','K'.
-                try (FileInputStream fis = new FileInputStream(part)) {
-                    if (fis.read() != 'P' || fis.read() != 'K')
-                        throw new java.io.IOException("not an apk");
-                }
-                if (out.exists()) out.delete();
-                if (!part.renameTo(out))
-                    throw new java.io.IOException("rename failed");
-                updateBusy = false;
-                setUpdateStatus("下载完成，正在拉起安装器…"
-                        + "覆盖安装保留设置和已扫库。", true);
-                ui.post(() -> {
-                    try {
-                        Intent it = new Intent(Intent.ACTION_VIEW);
-                        it.setDataAndType(ApkProvider.uriFor(out),
-                                ApkProvider.APK_MIME);
-                        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(it);
-                    } catch (Exception e) {
-                        setUpdateStatus("拉起安装器失败，复制下载页链接"
-                                + "手动下载安装。", true);
-                    }
-                });
-            } catch (Exception e) {
-                if (part != null) part.delete();
-                updateBusy = false;
-                setUpdateStatus("下载失败（" + e.getMessage()
-                        + "）。国内直连 GitHub 可能慢，换个网络重试，"
-                        + "或复制下面的下载页链接手动下载。", true);
             }
+            updateBusy = false;
+            setUpdateStatus("下载失败（" + lastErr + "）。所有线路都试过了，"
+                    + "换个网络重试，或复制下面的下载页链接手动下载。", true);
         });
     }
     View watchHistoryCard() {
