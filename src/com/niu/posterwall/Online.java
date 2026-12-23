@@ -147,32 +147,123 @@ public class Online {
         public int type = -1;
         public boolean searchable = true;
         /** type3 py spiders run in the embedded Python runtime (v0.6.0);
-         *  jar/JS spiders still need a user-run service such as drpy-node. */
+         *  type3 JS spiders (CatVod-style / drpy rules) run in the
+         *  embedded QuickJS runtime (v0.7.18); jar spiders (csp_*)
+         *  run in the embedded dex runtime (v0.7.19). */
+        /** api path without query, lower-cased, for extension checks. */
+        String apiPath() {
+            String a = api == null ? "" : api.trim().toLowerCase(Locale.US);
+            int q = a.indexOf('?');
+            return q > 0 ? a.substring(0, q) : a;
+        }
         public boolean isPy() {
-            return type == 3 && api.toLowerCase(Locale.US).contains(".py")
-                    && api.startsWith("http");
+            if (type != 3 || !api.startsWith("http")) return false;
+            String a = apiPath();
+            return a.endsWith(".py") || a.contains(".py/");
+        }
+        public boolean isJs() {
+            if (type != 3 || !api.startsWith("http")) return false;
+            String a = apiPath();
+            return a.endsWith(".js") || a.contains(".js/");
+        }
+        public boolean isJar() {
+            return type == 3 && !isPy() && !isJs() && JarCore.looksLikeJarApi(api);
+        }
+        public boolean isLocalSpider() { return isPy() || isJs() || isJar(); }
+        public String spiderKind() { return isJs() ? "JS" : isJar() ? "jar" : "py"; }
+        /** Runtime plugin gating (v0.7.21): a disabled runtime
+         *  locks its source kind instead of running it. */
+        public boolean runtimeOff() {
+            return isLocalSpider() && !Plugin.runtimeEnabled(
+                    Plugin.runtimeIdForKind(spiderKind()));
         }
         public boolean supported() {
+            if (runtimeOff()) return false;
             return ((type == 0 || type == 1 || type == 4) && api.startsWith("http"))
-                    || isPy();
+                    || isLocalSpider() || type == 3;
         }
         public String kindLabel() {
             if (type == 4) return "服务源·可进";
             if (type == 1) return "JSON源";
             if (type == 0) return "XML源";
+            if (runtimeOff()) return spiderKind() + "源·运行时已停用（设置→插件管理可开）";
             if (isPy()) return "py源·本地运行";
-            if (type == 3) return "猫源/蜘蛛·需服务";
+            if (isJs()) return "猫源JS·本地运行";
+            if (isJar()) return "jar蜘蛛·本地运行";
+            if (type == 3) return "type3源·本地运行";
             return "type" + type + "·不支持";
         }
     }
 
-    /** Strip a possible base64-ish wrapper is out of scope; plain JSON only. */
-    public static List<Site> parseTvBoxConfig(String json) {
+    /**
+     * CatPawOpen interface (index.js / index.js.md5): a server bundle
+     * (exports.start), not a TVBox config and not a drpy rule. The
+     * embedded QuickJS drpy subset cannot run it; recognise it at
+     * add time instead of failing silently (2026-12-23 interfaces).
+     */
+    public static boolean isCatPawInterface(String url) {
+        if (url == null) return false;
+        String u = url.trim().toLowerCase(Locale.US);
+        int q = u.indexOf('?');
+        if (q > 0) u = u.substring(0, q);
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u.endsWith(".js.md5") || u.endsWith("/index.js")
+                || u.equals("index.js");
+    }
+    public static final String CATPAW_MSG =
+            "这是猫源接口（CatPawOpen 的 index.js），需要 CatPaw 服务，"
+            + "GAOGAO 本地暂时跑不了；记录已保留，以后能跑了再用";
+
+    /** What a config fetch actually returned, for a human error. */
+    public static String configBodyKind(String body) {
+        if (body == null || body.trim().isEmpty()) return "empty";
+        String t = body.trim();
+        if (body.contains("PNG") && body.contains("IEND")) return "png";
+        if (t.startsWith("<") || t.toLowerCase(Locale.US).contains("<html"))
+            return "html";
+        if (body.contains("exports.start") || body.contains("exports["))
+            return "catpaw-js";
+        return "";
+    }
+    public static String configErrorText(String name, String body) {
+        String kind = configBodyKind(body);
+        if (kind.equals("png"))
+            return "「" + name + "」拉回来的是 PNG 伪装内容，里面没挖到配置"
+                    + "（这类接口常按 UA 分流），未设为当前；可换它的 .json 备用接口";
+        if (kind.equals("html"))
+            return "「" + name + "」拉回来的是网页（官网/跳转页），不是配置，"
+                    + "未设为当前；换它的 .json 备用接口试";
+        if (kind.equals("catpaw-js")) return "「" + name + "」" + CATPAW_MSG;
+        if (kind.equals("empty"))
+            return "「" + name + "」返回为空，未设为当前";
+        return "「" + name + "」没解析出源：配置可能不是明文 JSON"
+                + "（加密/压缩暂不支持），未设为当前";
+    }
+
+    /**
+     * Config JSON may hide behind a PNG disguise (JSON appended after
+     * the image, 嗷呜-style) — dig the object out instead of failing.
+     */
+    public static String extractConfigJson(String body) {
+        if (body == null) return "";
+        String t = body.trim();
+        if (t.startsWith("{")) return body;
+        int from = 0;
+        int iend = body.indexOf("IEND");
+        if (iend >= 0) from = iend;
+        int brace = body.indexOf('{', from);
+        if (brace < 0) brace = body.indexOf('{');
+        return brace >= 0 ? body.substring(brace) : body;
+    }
+
+    public static List<Site> parseTvBoxConfig(String jsonIn) {
+        String json = extractConfigJson(jsonIn);
         List<Site> out = new ArrayList<>();
         Map<String, Object> root = asMap(parseJson(json));
         if (root == null) return out;
         List<Object> sites = asList(root.get("sites"));
         if (sites == null) return out;
+        String rootSpider = str(root, "spider");
         for (Object o : sites) {
             Map<String, Object> m = asMap(o);
             if (m == null) continue;
@@ -182,9 +273,9 @@ public class Online {
             if (s.name.isEmpty()) s.name = s.key;
             s.type = num(m, "type", -1);
             s.api = str(m, "api");
-            Object ext = m.get("ext");
-            s.ext = ext instanceof String ? (String) ext : "";
+            s.ext = JarCore.extToString(m.get("ext"));
             s.jar = str(m, "jar");
+            if (s.jar.isEmpty()) s.jar = rootSpider;
             s.searchable = num(m, "searchable", 1) != 0;
             if (!s.name.isEmpty()) out.add(s);
         }
@@ -275,6 +366,15 @@ public class Online {
             for (Map.Entry<String, String> e : m.entrySet()) {
                 if (e.getKey() == null || e.getValue() == null) continue;
                 String key = e.getKey().trim();
+                // Hop-by-hop / authority headers from the source page
+                // must not ride to the CDN: a stale Host (or Range /
+                // Accept-Encoding) makes CDNs answer 400. Referer /
+                // User-Agent / Cookie all pass through.
+                String lk = key.toLowerCase(Locale.US);
+                if (lk.equals("host") || lk.equals("content-length")
+                        || lk.equals("connection") || lk.equals("range")
+                        || lk.equals("accept-encoding")
+                        || lk.equals("transfer-encoding")) continue;
                 String dup = null;
                 for (String k : out.keySet())
                     if (k.equalsIgnoreCase(key)) { dup = k; break; }
@@ -289,18 +389,18 @@ public class Online {
         public int parse = 0;
         public Map<String, String> header = new LinkedHashMap<>();
     }
-    public static PlayResult parsePlayResult(String json) {
-        PlayResult r = new PlayResult();
-        Map<String, Object> root = asMap(parseJson(json));
-        if (root == null) return r;
-        r.url = str(root, "url");
-        r.parse = num(root, "parse", 0);
-        Object h = root.get("header");
-        Map<String, Object> hm = asMap(h);
+    /** header/headers in any shape spiders return: map, JSON string,
+     *  or "Name: value" lines. */
+    static Map<String, String> headerMap(Object h) {
         Map<String, String> raw = new LinkedHashMap<>();
+        Map<String, Object> hm = asMap(h);
+        if (hm == null && h instanceof String
+                && ((String) h).trim().startsWith("{"))
+            hm = asMap(parseJson(((String) h).trim()));
         if (hm != null) {
             for (Map.Entry<String, Object> e : hm.entrySet())
-                if (e.getValue() != null) raw.put(e.getKey(), String.valueOf(e.getValue()));
+                if (e.getValue() != null)
+                    raw.put(e.getKey(), String.valueOf(e.getValue()));
         } else if (h instanceof String) {
             for (String part : ((String) h).split("[\r\n]+")) {
                 int i = part.indexOf(':');
@@ -308,8 +408,49 @@ public class Online {
                         part.substring(i + 1).trim());
             }
         }
-        r.header = mergeHeaders(null, raw);
+        return mergeHeaders(null, raw);
+    }
+    public static PlayResult parsePlayResult(String json) {
+        PlayResult r = new PlayResult();
+        Map<String, Object> root = asMap(parseJson(json));
+        if (root == null) return r;
+        Map<String, Object> data = asMap(root.get("data"));
+        r.url = str(root, "url");
+        if (r.url.isEmpty() && data != null) r.url = str(data, "url");
+        r.parse = num(root, "parse", num(root, "jx", 0));
+        Object h = root.get("header");
+        if (h == null) h = root.get("headers");
+        if (h == null && data != null) {
+            h = data.get("header");
+            if (h == null) h = data.get("headers");
+        }
+        r.header = headerMap(h);
+        // CatVod "url@{headers}" suffix on the play url itself.
+        PlayResult split = splitUrlHeaders(r.url);
+        if (!split.header.isEmpty()) {
+            r.url = split.url;
+            r.header = mergeHeaders(split.header, r.header);
+        }
         return r;
+    }
+    /** Split "https://cdn/a.m3u8@{\"Referer\":\"...\"}" into url+headers. */
+    public static PlayResult splitUrlHeaders(String url) {
+        PlayResult r = new PlayResult();
+        r.url = url == null ? "" : url.trim();
+        int at = r.url.indexOf("@{");
+        if (at > 0) {
+            Map<String, String> hm = headerMap(r.url.substring(at + 1));
+            if (!hm.isEmpty()) {
+                r.header = hm;
+                r.url = r.url.substring(0, at).trim();
+            }
+        }
+        return r;
+    }
+    /** parse=1 (or jx=1): url is a page / aggregate address that must
+     *  go through the config's parses, even if it looks direct. */
+    public static boolean needsParse(PlayResult r) {
+        return r != null && r.parse != 0;
     }
 
     public static class Page {
@@ -435,6 +576,20 @@ public class Online {
      * vod_play_from / vod_play_url: lines split by $$$, episodes by #,
      * each episode "name$url" (name optional).
      */
+    /**
+     * A chart aggregator dressed as a source (line named 豆瓣/TMDB,
+     * or an episode literally named 详情) carries no playable
+     * address — only a detail/trailer page. 真机 2026-12-23:
+     * 《八仙！》only line was 豆瓣/详情，played 12s of nothing.
+     * Such entries never reach the detail page or continue row.
+     */
+    public static boolean isFakeEpisode(String lineName, String epName) {
+        String l = lineName == null ? "" : lineName.trim();
+        String e = epName == null ? "" : epName.trim();
+        return l.equals("豆瓣") || l.equalsIgnoreCase("TMDB")
+                || e.equals("详情");
+    }
+
     public static List<Line> parsePlayLines(String playFrom, String playUrl) {
         List<Line> out = new ArrayList<>();
         if (playUrl == null || playUrl.trim().isEmpty()) return out;
@@ -456,6 +611,7 @@ public class Online {
                     e.url = ep;
                 }
                 if (e.name.isEmpty()) e.name = "第" + (line.episodes.size() + 1) + "集";
+                if (isFakeEpisode(line.name, e.name)) continue;
                 if (!e.url.isEmpty()) line.episodes.add(e); // type4 episode ids may not be urls
             }
             if (!line.episodes.isEmpty()) out.add(line);
@@ -473,7 +629,8 @@ public class Online {
         int slash = u.lastIndexOf('/');
         String file = slash >= 0 ? u.substring(slash + 1) : u;
         try { file = java.net.URLDecoder.decode(file, "UTF-8"); } catch (Exception ignored) {}
-        if (file.toLowerCase(Locale.US).endsWith(".py"))
+        String low = file.toLowerCase(Locale.US);
+        if (low.endsWith(".py") || low.endsWith(".js"))
             file = file.substring(0, file.length() - 3);
         return file.isEmpty() ? "py源" : file;
     }
@@ -505,9 +662,9 @@ public class Online {
         public List<String> flags = new ArrayList<>();
         public Map<String, String> header = new LinkedHashMap<>();
     }
-    public static List<Parse> parseParses(String json) {
+    public static List<Parse> parseParses(String jsonIn) {
         List<Parse> out = new ArrayList<>();
-        Map<String, Object> root = asMap(parseJson(json));
+        Map<String, Object> root = asMap(parseJson(extractConfigJson(jsonIn)));
         if (root == null) return out;
         List<Object> arr = asList(root.get("parses"));
         if (arr == null) return out;
@@ -576,13 +733,16 @@ public class Online {
         Map<String, Object> data = asMap(root.get("data"));
         if (r.url.isEmpty() && data != null) r.url = firstUrl(data);
         Object h = root.get("header");
-        if (h == null && data != null) h = data.get("header");
-        Map<String, Object> hm = asMap(h);
-        if (hm != null) {
-            Map<String, String> raw = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> e : hm.entrySet())
-                if (e.getValue() != null) raw.put(e.getKey(), String.valueOf(e.getValue()));
-            r.header = mergeHeaders(null, raw);
+        if (h == null) h = root.get("headers");
+        if (h == null && data != null) {
+            h = data.get("header");
+            if (h == null) h = data.get("headers");
+        }
+        r.header = headerMap(h);
+        PlayResult split = splitUrlHeaders(r.url);
+        if (!split.header.isEmpty()) {
+            r.url = split.url;
+            r.header = mergeHeaders(split.header, r.header);
         }
         return r;
     }
@@ -649,5 +809,89 @@ public class Online {
         if (q > 0) u = u.substring(0, q);
         return u.endsWith(".m3u8") || u.endsWith(".mp4") || u.endsWith(".mkv")
                 || u.endsWith(".ts") || u.endsWith(".flv") || u.contains(".m3u8");
+    }
+
+    // ---------- saved TVBox configs (v0.7.20 multi-config) ----------
+    public static class ConfigEntry {
+        public String name = "", url = "";
+        public ConfigEntry() {}
+        public ConfigEntry(String n, String u) { name = n; url = u; }
+    }
+    static String jsonEsc(String s) {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c == '"') b.append("\\\"");
+            else if (c == '\\') b.append("\\\\");
+            else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+            else b.append(c);
+        }
+        return b.toString();
+    }
+    /** Default display name from a config url: host + file stem. */
+    public static String configNameFromUrl(String url) {
+        if (url == null) return "配置";
+        String u = url.trim();
+        String host = origin(u).replace("https://", "").replace("http://", "");
+        if (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+        String path = u;
+        int q = path.indexOf('?'); if (q > 0) path = path.substring(0, q);
+        int sl = path.lastIndexOf('/');
+        String file = sl >= 0 ? path.substring(sl + 1) : "";
+        if (file.endsWith(".json")) file = file.substring(0, file.length() - 5);
+        if (!host.isEmpty() && !file.isEmpty()) return host + "/" + file;
+        return host.isEmpty() ? "配置" : host;
+    }
+    /** Parse saved configs; legacy single url migrates in as first entry. */
+    public static List<ConfigEntry> parseConfigs(String json, String legacyUrl) {
+        List<ConfigEntry> out = new ArrayList<>();
+        Object v = parseJson(json == null ? "" : json);
+        if (v instanceof List) {
+            for (Object o : (List<?>) v) {
+                Map<String, Object> m = asMap(o);
+                if (m == null) continue;
+                String url = str(m, "url").trim();
+                if (url.isEmpty()) continue;
+                String name = str(m, "name").trim();
+                boolean dup = false;
+                for (ConfigEntry e : out) if (e.url.equals(url)) dup = true;
+                if (!dup) out.add(new ConfigEntry(
+                        name.isEmpty() ? configNameFromUrl(url) : name, url));
+            }
+        }
+        if (out.isEmpty() && legacyUrl != null && legacyUrl.trim().startsWith("http"))
+            out.add(new ConfigEntry(configNameFromUrl(legacyUrl.trim()),
+                    legacyUrl.trim()));
+        return out;
+    }
+    public static String serializeConfigs(List<ConfigEntry> list) {
+        StringBuilder b = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) b.append(',');
+            b.append("{\"name\":\"").append(jsonEsc(list.get(i).name))
+             .append("\",\"url\":\"").append(jsonEsc(list.get(i).url)).append("\"}");
+        }
+        return b.append(']').toString();
+    }
+    /** Add or update (same url renames); returns index, -1 if url invalid. */
+    public static int upsertConfig(List<ConfigEntry> list, String name, String url) {
+        if (url == null || !url.trim().startsWith("http")) return -1;
+        url = url.trim();
+        String n = name == null ? "" : name.trim();
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).url.equals(url)) {
+                if (!n.isEmpty()) list.get(i).name = n;
+                return i;
+            }
+        }
+        list.add(new ConfigEntry(n.isEmpty() ? configNameFromUrl(url) : n, url));
+        return list.size() - 1;
+    }
+    /** Current entry: saved current url if still present, else first. */
+    public static ConfigEntry currentConfig(List<ConfigEntry> list, String curUrl) {
+        if (list == null || list.isEmpty()) return null;
+        if (curUrl != null)
+            for (ConfigEntry e : list) if (e.url.equals(curUrl.trim())) return e;
+        return list.get(0);
     }
 }

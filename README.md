@@ -13,6 +13,7 @@
 - 大库扫描：优先一次递归列全库，不支持时逐目录自适应并发；
   边扫边入库、后台扫描、断点续扫（更新/被杀后接着扫）、扫库总结、
   失败文件夹单独重试、`.nfo` 简介后台限速补全
+- 首页：热播/片库/Top250/榜单大胶囊标签（热播=继续+最近，Top250/榜单按本地 .nfo 评分）、分类条、海报评分角标
 - 海报墙：窗口化渲染（几千部不卡）、2/3/4 列、搜索、分类/片源筛选、
   排序、继续观看、最近添加、NEW 角标、已看角标、收藏
 - 详情（本地/在线统一）：海报模糊压暗头图+大标题、继续播放进度胶囊、
@@ -22,6 +23,17 @@
   左滑亮度右滑音量、横竖屏切换与转手机跟随、画面旋转、选集/线路切换、
   外挂 .srt/.ass 字幕、片头片尾跳过、睡眠定时
 - ISO/IMG 入库但原生播不了，可用其他播放器打开
+- 在线源：多个 TVBox 配置保存/命名/切换/删除（点条目切换，当前 ● 标记），
+  py / 猫源 JS / jar 蜘蛛三层运行时应用内本地运行，配置自己填、不内置片源
+- 插件管理（v0.7.21 起）：本地片库/在线源/Python/QuickJS/jar 五层
+  统一注册表（清单/入口/宿主 API 版本），核心不可停，运行时可启停
+  （停了对应源锁住不运行）；外部插件清单/catalog 可粘贴校验兼容性
+  （宿主 API/架构/sha256），外部代码下载加载尚未开放
+- 豆瓣榜单（v0.7.26 起）：首页热播/Top250/榜单三胶囊是豆瓣榜单
+  （热门电影+热门剧集 / 电影 Top250 / 一周口碑榜+热门），只有片库是
+  本地海报墙（继续观看/最近添加横排在片库页）；榜单卡片海报/评分/年份，
+  点卡先匹配本地库播、没有跳在线源搜索；榜单缓存本机，断网显示上次
+  数据并标注时间，拉取失败可点重试
 - 隐私锁（PIN）、观看记录清空、应用内检查更新（GitHub Releases）
 - 4 秒开机画面（小机器人守海报墙，点按可跳过，设置里可关）
 
@@ -53,6 +65,24 @@ keystore，不要提交进仓库（`.gitignore` 已忽略 `*.keystore`）；
 lxml 需要 `chaquopy-libxml2` + `chaquopy-libxslt`，cffi 需要
 `chaquopy-libffi`（双 ABI，来自 chaquo.com/pypi-13.1），
 `assemble.py` 会断言 `chaquopy/lib/*.so` 齐全，缺了直接报错。
+
+v0.7.18 起完整包还带 QuickJS 运行时跑用户自加的猫源 JS / drpy
+规则（架构借鉴 Koreplay 的运行时分层，实现与 shim 为自写）：
+`wang.harlon.quickjs:wrapper-android/wrapper-java 2.1.0`
+（Apache-2.0，QuickJS 本体 MIT）制品放 `~/workspace/tools/quickjs/`
+（wrapper-java jar、wrapper-android classes.jar、双 ABI
+`libquickjs-android-wrapper.so`，来自 Maven Central），
+`assemble.py` 会断言齐全。JS shim 在 `assets/js/gaogao-shim.js`，
+桌面测试 `node test/js_shim_test.cjs`。
+
+v0.7.19 起完整包还带 jar 蜘蛛运行时跑用户自加的 csp_ 蜘蛛
+（spider jar 由用户配置的根字段 `spider`/站点 `jar` 给出，
+下载到应用私有目录用 DexClassLoader 加载；宿主 Spider 基类
+为自写）。jar 蜘蛛引用的 Gson 2.10.1（Apache-2.0）、
+Jsoup 1.17.2（MIT）与 OkHttp 3.12.13 + Okio 1.17.2
+（Apache-2.0，嗷呜 Amns 壳下载真 jar 用）制品放
+`~/workspace/tools/jarspider/`，
+来自 Maven Central，`assemble.py` 会断言齐全。
 
 桌面逻辑单测（版本比较、Release 解析、扫描/分组等纯逻辑）：
 

@@ -30,6 +30,9 @@ import android.graphics.Shader;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.net.TrafficStats;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -97,6 +100,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -122,7 +126,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.14";
+    static final String APP_VERSION = "0.7.31";
     // Poster decode widths (v0.7.12 海报清晰度): wall thumbs stay 360,
     // detail hero/card fetch the original art at up to 2048 wide with
     // its own cache key, never the 360/900 downscale (900 + JPEG85
@@ -139,7 +143,32 @@ public class MainActivity extends Activity {
     String updateStatus = "";
     Core.ReleaseInfo pendingRelease = null;
     TextView updateStatusTv;
-    int curTab = 0;
+    // v0.7.25 PackageInstaller session install state
+    File downloadedApk = null;      // verified package kept for retry
+    boolean installInFlight = false;
+    boolean awaitingInstallPerm = false; // sent to system settings
+    Core.ReleaseInfo permPendingRelease = null;
+    long installStartedAt = 0;
+    int curTab = 0; // bottom nav: 0首页 1本地 2在线 3收藏 4设置 (v0.7.27)
+    int homeScrollY = 0, localScrollY = 0, favScrollY = 0, onlineScrollY = 0;
+    int lastChartMode = 0; // 首页上次豆瓣胶囊
+    String settingsSection = null; // 设置子目录当前分类
+    // 首页内容 (v0.7.27): 0豆瓣 1TMDB 2在线源
+    int chartSource() { return prefs == null ? 0 : prefs.getInt("chartSource", 0); }
+    int chartKey(int mode) { return chartSource() * 10 + mode; }
+    ScrollView onlineSv;
+    int homeMode = 0; // 0热播 1片库 2Top250 3榜单 (v0.7.20)
+    // Douban charts (v0.7.26): 热播/Top250/榜单 are Douban lists from
+    // the user's anonymous douban-api Worker; only 片库 is local.
+    final Map<Integer, List<Douban.Entry>> chartEntries = new HashMap<>();
+    final Map<String, Douban.Entry> chartByUrl = new HashMap<>();
+    final Map<Integer, Long> chartFetchedAt = new HashMap<>();
+    final Map<Integer, String> chartError = new HashMap<>();
+    int chartLoadingMode = -1, chartToken = 0;
+    boolean chartDetailOpen = false; // chart detail w/ aggregate search
+    boolean chartFromCache = false;
+    String pendingSearchTitle = "";
+    boolean catExpanded = false;
     // Online sources (v0.5.0): TVBox type0/1 + user service entry points.
     List<Online.Site> onlineSites = new ArrayList<>();
     List<Online.Parse> onlineParses = new ArrayList<>();
@@ -154,6 +183,7 @@ public class MainActivity extends Activity {
     boolean detailHeroBackdrop; // hero bg is backdrop/fanart (sharp, cropped)
     boolean detailHeroPosterCard; // card is the real sharp poster, keep it
     int onlineState = 0; // 0 source list, 1 category, 2 detail
+    String onlineAutoLoadUrl = ""; // config auto-load attempted (v0.7.29)
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
     // Online result cache (v0.6.6): memory + disk, short TTL, so going
@@ -234,6 +264,7 @@ public class MainActivity extends Activity {
     boolean homeBuilding = false;
     final List<ImageView> homeHPosterIvs = new ArrayList<>();
     View[] homeSpacers; View homeBanner, homeAllHeader;
+    TextView homeModeSubTv; String homeModeSubBase = "";
     ScrollView homeSv; LinearLayout homePage;
     // Windowed poster grid (v0.4.8): only GRID_WINDOW cards are bound at
     // a time; spacers above/below preserve the full scroll height.
@@ -261,7 +292,8 @@ public class MainActivity extends Activity {
     int videoW = 0, videoH = 0; long lastTapAt = 0;
     View controls; SeekBar seekBar; TextView timeTv; Button playBtn, fillBtn, speedBtn, rotateBtn;
     Button fillTopBtn, nextBtn, volBtn, orientBtn; SeekBar volBar; TextView volPctTv, durTimeTv;
-    TextView clockTv, netTv, battTv, subtitleTv, tipTv;
+    TextView clockTv, netTv, battTv, subtitleTv, tipTv, cacheTv, codecTv;
+    Button lockBtn; boolean controlsLocked = false; String lastCodecBadge = "";
     View bottomBox; Button epBtn, lineBtn;
     List<Core.Cue> cues = new ArrayList<>();
     boolean subtitleOn = true; String subtitleState = "";
@@ -270,6 +302,13 @@ public class MainActivity extends Activity {
     String panelTitle = ""; int resolveToken = 0;
     ObjectAnimator discAnim; boolean discPortrait = false, volSeeking = false;
     boolean playbackStarted = false; // disc only during initial waiting
+    boolean playErrorShown = false; // error card up: disc stays hidden
+    // v0.7.24 black-screen watchdog: prepared+playing but no first
+    // frame (HEVC10/DV decode black, surface 0-size, overlay).
+    boolean firstFrameSeen = false, blackRecovered = false;
+    boolean pendingDowngrade = false, downgradeTried = false;
+    long playStartAtMs = 0, playStartPosMs = 0;
+    String lastDiag = ""; TextView diagTv;
     AudioManager audioMgr; int prevVol = -1;
     int rotateDeg = 0; // picture rotation 0/90/180/270
     View loadingBox; TextView loadTv; Button retryBtn, externalBtn; ProgressBar loadSpin;
@@ -298,7 +337,13 @@ public class MainActivity extends Activity {
     int speedIdx = 2; boolean longPressSpeed = false;
     boolean skipTempOff = false, outroTriggered = false; // per-playback skip state
     boolean locked = false; long backgroundAt = 0; // privacy lock
+    // v0.7.16 entry connectivity probe: pending on cold start / unlock,
+    // runs async off the home build, never blocks browsing the index.
+    boolean connProbePending = true, connProbing = false;
+    int connToken = 0; String connText = ""; int connColor = SUB;
+    TextView connBar = null;
     boolean bioPromptActive = false, lockScreenVisible = false;
+    android.view.View privacyCover = null; // v0.7.15 background mask
     boolean controlsVisible = true, seeking = false;
     final Core.ControlsMachine ctrl = new Core.ControlsMachine();
     final Runnable tick = new Runnable() {
@@ -473,6 +518,26 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         installCrashHandler();
         prefs = getSharedPreferences("cfg", MODE_PRIVATE);
+        InstallReceiver.listener = (status, msg, confirm) -> ui.post(() -> {
+            if (Core.installStatusAction(status) != 0) installInFlight = false;
+            setUpdateStatus(Core.installStatusText(status, msg), true);
+            // Launch the system confirm sheet from the foreground
+            // activity; receiver-background launches get blocked.
+            Intent c = confirm != null ? confirm : InstallReceiver.pendingConfirm;
+            if (status == -1 && c != null) {
+                InstallReceiver.pendingConfirm = null;
+                try {
+                    c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(c);
+                } catch (Exception e) {
+                    setUpdateStatus("系统确认弹窗拉起失败（"
+                            + e.getClass().getSimpleName() + "："
+                            + e.getMessage() + "），点重试安装。", true);
+                }
+            }
+        });
+        loadPluginState(); // v0.7.21 runtime plugin on/off
+        applySecureFlag(); // v0.7.15 before any content shows
         if (isTv()) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         sortMode = prefs.getInt("sortMode", 0);
         newUrls = new java.util.HashSet<>(prefs.getStringSet("newUrls", new java.util.HashSet<>()));
@@ -741,6 +806,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityResumed = true;
+        hidePrivacyCover();
         // v0.7.14: exit and come back = lock again right away
         // (user asked 退出进入后输密码或者指纹). The biometric
         // prompt itself pauses us, so never relock off its return.
@@ -758,6 +824,8 @@ public class MainActivity extends Activity {
             return;
         }
         backgroundAt = 0;
+        maybeResumePendingInstall();
+        echoInstallResult();
         if (inPlayer) {
             startOrientListener();
             if (actualPortrait() != orient.portrait) applyOrient(true);
@@ -768,7 +836,7 @@ public class MainActivity extends Activity {
         if (!ScanService.running && scanning) {
             scanning = false;
             loadIndex();
-            if (homeVisible()) showHome(curTab == 1 ? 1 : 0);
+            if (homeVisible()) showHome(curTab == 3 ? 1 : 0);
         } else if (ScanService.running) {
             scanning = true;
             if (!ScanService.statusText.isEmpty()) scanStatus = ScanService.statusText;
@@ -791,6 +859,10 @@ public class MainActivity extends Activity {
         savePos();
         stopOrientListener();
         backgroundAt = System.currentTimeMillis();
+        // v0.7.15: mask content before recents snapshot; FLAG_SECURE
+        // (applySecureFlag) is the hard guarantee, cover is the visible
+        // fallback on OEM switchers that still draw the window.
+        if (!bioPromptActive) showPrivacyCover();
         try { if (player != null && playerReady && player.isPlaying()) player.pause(); } catch (Exception ignored) {}
         if (inPlayer) { updatePlayUi(); setControlsVisible(true); } }
 
@@ -923,9 +995,13 @@ public class MainActivity extends Activity {
         TextView t = tv(s, T_SECTION, TXT);
         t.getPaint().setFakeBoldText(true);
         t.setLetterSpacing(0.02f);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         if (count >= 0) {
             TextView n = tv(count + " 部", T_CAPTION, FAINT);
+            n.setSingleLine(true);
+            row.setTag(n); // refresh() updates the live count here
             row.addView(n);
         }
         return row;
@@ -949,6 +1025,9 @@ public class MainActivity extends Activity {
         t.setBackground(selected
                 ? gradStateBg(ACC, ACC_DARK, ACC_DARK, ACC_LINE, R_PILL)
                 : strokeStateBg(CARD, CARD2, CARD_LINE, R_PILL));
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setMaxWidth(dp(220));
         t.setPadding(dp(14), dp(5), dp(14), dp(5));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins(0, dp(1), dp(8), dp(1)); t.setLayoutParams(lp);
@@ -963,11 +1042,22 @@ public class MainActivity extends Activity {
             }
         });
     }
-    // Bottom tab bar: 首页 / 收藏 / 片源 / 设置
+    void saveScrollState() {
+        try {
+            if (homeSv != null && homeVisible()) {
+                if (curTab == 3) favScrollY = homeSv.getScrollY();
+                else if (curTab == 0) homeScrollY = homeSv.getScrollY();
+                else if (curTab == 1) localScrollY = homeSv.getScrollY();
+            }
+            if (onlineSv != null && onlineSv.isAttachedToWindow())
+                onlineScrollY = onlineSv.getScrollY();
+        } catch (Exception ignored) {}
+    }
+    // Bottom tab bar (v0.7.27): 首页 / 本地 / 在线 / 收藏 / 设置
     View bottomNav(int active) {
         curTab = active;
-        String[] icons = {"⌂", "★", "▦", "⚙", "◎"};
-        String[] names = {"首页", "收藏", "片源", "设置", "在线"};
+        String[] icons = {"⌂", "▦", "◎", "★", "⚙"};
+        String[] names = {"首页", "本地", "在线", "收藏", "设置"};
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setBackgroundColor(NAV_BG);
@@ -976,8 +1066,9 @@ public class MainActivity extends Activity {
         wrap.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2)));
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(NAV_BG);
-        bar.setPadding(dp(8), dp(6), dp(8), dp(8) + navBarH());
+        bar.setBackground(strokeBg(NAV_BG, CARD_LINE, 28));
+        bar.setElevation(dp(6));
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
         for (int i = 0; i < 5; i++) {
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
@@ -991,18 +1082,25 @@ public class MainActivity extends Activity {
             tab.addView(ic); tab.addView(nm);
             tab.setPadding(0, dp(4), 0, dp(4));
             final int idx = i;
+            tab.setFocusable(true);
+            tab.setContentDescription(names[i]);
             tab.setOnClickListener(v -> {
-                if (idx == 0) { curCategory = "全部"; showHome(0); }
-                else if (idx == 1) { curCategory = "收藏"; showHome(1); }
-                else if (idx == 2) showSettings();
-                else if (idx == 3) showSettingsPage();
-                else showOnline();
+                saveScrollState();
+                if (idx == active && !chartDetailOpen) return;
+                if (chartDetailOpen) { chartDetailOpen = false; onlineGen++; }
+                if (idx == 0) { if (curCategory.equals("收藏")) curCategory = "全部"; homeMode = lastChartMode; if (chartSource() == 2 && openHomeSite()) return; showHome(0); }
+                else if (idx == 1) { if (curCategory.equals("收藏")) curCategory = "全部"; homeMode = 1; showHome(0); }
+                else if (idx == 2) showOnline();
+                else if (idx == 3) { curCategory = "收藏"; showHome(1); }
+                else showSettingsPage();
             });
             LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, -2, 1);
             tabLp.setMargins(dp(3), 0, dp(3), 0);
             bar.addView(tab, tabLp);
         }
-        wrap.addView(bar);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
+        barLp.setMargins(dp(14), dp(6), dp(14), dp(8) + navBarH());
+        wrap.addView(bar, barLp);
         return wrap;
     }
     // Wrap a scrolling page with the bottom nav pinned below it.
@@ -1209,7 +1307,8 @@ public class MainActivity extends Activity {
             }
         }
         java.util.Set<String> disabled = disabledSrcIds();
-        for (Core.Item rep : out) {
+        for (int oi = 0; oi < out.size(); oi++) {
+            Core.Item rep = out.get(oi);
             // Badge from the full group, via the once-built group cache.
             // (groupOf(rep) here re-fingerprinted the whole library per
             // card -- quadratic on a 2000-film library.)
@@ -1219,6 +1318,12 @@ public class MainActivity extends Activity {
             if (raw != null) for (Core.Item x : raw)
                 if (visibleItem(x, disabled) || x == rep) grp.add(x);
             if (!grp.contains(rep)) grp.add(rep);
+            // Card shows the remembered / best version of a film
+            // (v0.7.17); series cards keep their episode logic.
+            if (!continueMode && grp.size() > 1 && !isSeriesGroup(grp)) {
+                Core.Item pref = preferredVersion(grp, rep, rk);
+                if (pref != rep) { out.set(oi, pref); rep = pref; }
+            }
             String b = groupBadge(grp);
             if (!b.isEmpty()) badgeByUrl.put(rep.videoUrl, b);
             else badgeByUrl.remove(rep.videoUrl);
@@ -1240,6 +1345,59 @@ public class MainActivity extends Activity {
         lp.setMargins(dp(6), 0, 0, dp(6));
         b.setLayoutParams(lp);
         return b;
+    }
+    // Quality corner badges (v0.7.17, learned from VisionMPV): 4K /
+    // 杜比视界 / HDR from the file name, stacked top-left so NEW +
+    // favourite (top-right), count (bottom-left) and 已看
+    // (bottom-right) keep their corners. Max 2 shown on a card.
+    LinearLayout qualityBadges(Core.Item it) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.TOP | Gravity.START);
+        lp.setMargins(dp(6), dp(6), 0, 0);
+        box.setLayoutParams(lp);
+        fillQualityBadges(box, it);
+        return box;
+    }
+    void fillQualityBadges(LinearLayout box, Core.Item it) {
+        box.removeAllViews();
+        List<String> badges = Core.qualityBadges(it.fileName);
+        int shown = 0;
+        for (String s : badges) {
+            if (shown >= 2) break;
+            TextView b = tv(s, T_CAPTION, s.equals("4K") ? 0xFFFFC24B : Color.WHITE);
+            b.getPaint().setFakeBoldText(true);
+            b.setTextSize(9);
+            b.setIncludeFontPadding(false);
+            b.setBackground(roundBg(0xCC000000, 4));
+            b.setPadding(dp(5), dp(2), dp(5), dp(2));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+            if (shown > 0) blp.setMargins(0, dp(3), 0, 0);
+            box.addView(b, blp);
+            shown++;
+        }
+        box.setVisibility(shown == 0 ? View.GONE : View.VISIBLE);
+    }
+    // Multi-version choice remembered per film (v0.7.17): picking a
+    // version in detail stores it; cards + detail play default to it,
+    // else to the best version (4K/Dolby/HDR, then larger file).
+    String versionPrefKey(String groupKey) { return "ver_" + md5(groupKey); }
+    void rememberVersion(Core.Item it) {
+        prefs.edit().putString(versionPrefKey(gkey(it)), it.videoUrl).apply();
+    }
+    Core.Item preferredVersion(List<Core.Item> grp, Core.Item fallback) {
+        return preferredVersion(grp, fallback, null);
+    }
+    Core.Item preferredVersion(List<Core.Item> grp, Core.Item fallback, String groupKey) {
+        if (grp == null || grp.isEmpty()) return fallback;
+        List<String> urls = new ArrayList<>(), fns = new ArrayList<>();
+        List<Long> sizes = new ArrayList<>();
+        for (Core.Item x : grp) { urls.add(x.videoUrl); fns.add(x.fileName); sizes.add(x.size); }
+        String remembered = prefs.getString(versionPrefKey(
+                groupKey != null ? groupKey : gkey(grp.get(0))), "");
+        int i = Core.pickVersionIndex(urls, fns, sizes, remembered);
+        return i >= 0 ? grp.get(i) : fallback;
     }
     // Last-watched episode of a series (for detail play / resume), else first.
     Core.Item seriesPlayTarget(List<Core.Item> grp) {
@@ -1372,7 +1530,7 @@ public class MainActivity extends Activity {
             if (summaryRefreshPending) {
                 summaryRefreshPending = false;
                 if (homeVisible()) {
-                    showHome(curTab == 1 ? 1 : 0);
+                    showHome(curTab == 3 ? 1 : 0);
                     if (!scanStatus.isEmpty()) setStatus(scanStatus);
                 }
             }
@@ -1785,7 +1943,7 @@ public class MainActivity extends Activity {
                 scanStatus = msg;
                 ScanService.finish(this, msg);
                 updateScanBtn();
-                if (homeVisible()) { showHome(curTab == 1 ? 1 : 0); setStatus(msg); }
+                if (homeVisible()) { showHome(curTab == 3 ? 1 : 0); setStatus(msg); }
                 else toast(msg);
             });
         });
@@ -1822,6 +1980,7 @@ public class MainActivity extends Activity {
         if (isNew(it) || newGroupUrls.contains(it.videoUrl)) frame.addView(newBadge(isFav(it)));
         String gb = badgeByUrl.get(it.videoUrl);
         if (gb != null && !gb.isEmpty()) frame.addView(countBadge(gb));
+        frame.addView(qualityBadges(it));
         card.addView(frame);
         if (withProgress) {
             long pos = prefs.getLong("pos_" + md5(it.videoUrl), 0);
@@ -1844,14 +2003,14 @@ public class MainActivity extends Activity {
             card.addView(pb);
         }
         TextView tt = tv(it.title, T_SMALL, TXT);
-        tt.setMaxLines(1); tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tt.setSingleLine(true); tt.setMaxLines(1); tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tt.setPadding(0, dp(2), 0, 0);
         tt.setLayoutParams(new LinearLayout.LayoutParams(dp(isTv() ? 124 : 76), -2));
         card.addView(tt);
         if (!withProgress) { // continue cards: progress bar says it, no extra line
             String sub = (it.year.isEmpty() ? "" : it.year + " · ") + Core.shortCategory(it.category);
             TextView subTv = tv(sub, T_CAPTION, SUB);
-            subTv.setMaxLines(1);
+            subTv.setSingleLine(true); subTv.setMaxLines(1);
             subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             subTv.setPadding(0, dp(1), 0, 0);
             card.addView(subTv);
@@ -1894,7 +2053,8 @@ public class MainActivity extends Activity {
         // comparator was O(n log n) hashes on a 2207-item library.
         List<Object[]> scored = new ArrayList<>();
         for (Core.Item it : items) {
-            if (it.demo || !visibleItem(it, disabled)) continue;
+            if (it.demo || Douban.isChartItem(it)
+                    || !visibleItem(it, disabled)) continue;
             String h = md5(it.videoUrl);
             long pos = prefs.getLong("pos_" + h, 0);
             if (pos > 5000 && !isWatched(it))
@@ -1916,7 +2076,61 @@ public class MainActivity extends Activity {
 
 
     // ---------- Home ----------
-    void showHome() { showHome(curTab == 1 ? 1 : 0); }
+    // v0.7.16: lightweight per-source WebDAV probe on entry/unlock.
+    // One short-timeout PROPFIND per enabled source, in parallel, no
+    // scan, index untouched; result lands in the home status bar.
+    void setConnBar(String text, int color) {
+        connText = text; connColor = color;
+        if (connBar != null) { connBar.setText(text); connBar.setTextColor(color); }
+    }
+    void probeConn() {
+        if (connProbing || locked || demoMode) return;
+        List<Source> list = new ArrayList<>();
+        for (Source src : loadSources())
+            if (src.enabled && src.url != null && !src.url.trim().isEmpty()) list.add(src);
+        if (list.isEmpty()) {
+            String[] r = Core.connSummary(0, 0, null);
+            setConnBar(r[1], SUB);
+            return;
+        }
+        connProbing = true;
+        final int token = ++connToken;
+        setConnBar("\u25cb \u6b63\u5728\u6d4b\u7247\u6e90\u8fde\u901a\u2026", SUB);
+        final java.util.concurrent.atomic.AtomicInteger left =
+                new java.util.concurrent.atomic.AtomicInteger(list.size());
+        final java.util.concurrent.atomic.AtomicInteger ok =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        final String[] firstBad = {""};
+        final long t0 = System.currentTimeMillis();
+        for (Source src : list) {
+            pool.execute(() -> {
+                boolean good = false;
+                try {
+                    String base = src.url.trim();
+                    if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+                    Core.HttpResult res = Core.propfind(
+                            Core.encodeUrl(base) + "/", authOf(src), 5000);
+                    good = res.code >= 200 && res.code < 300;
+                } catch (Exception e) { good = false; }
+                if (good) ok.incrementAndGet();
+                else synchronized (firstBad) {
+                    if (firstBad[0].isEmpty())
+                        firstBad[0] = src.name == null || src.name.isEmpty() ? src.url : src.name;
+                }
+                if (left.decrementAndGet() == 0) {
+                    long ms = System.currentTimeMillis() - t0;
+                    ui.post(() -> {
+                        if (token != connToken) return;
+                        connProbing = false;
+                        String[] r = Core.connSummary(list.size(), ok.get(), firstBad[0]);
+                        int color = "1".equals(r[0]) ? OK : ERR;
+                        setConnBar(r[1] + ("1".equals(r[0]) ? " \u00b7 " + ms + "ms" : ""), color);
+                    });
+                }
+            });
+        }
+    }
+    void showHome() { showHome(curTab == 3 ? 1 : 0); }
     void showHome(int tab) {
         stopVideo();
         gridPosterDeltaPx = 0; hPosterHDp = isTv() ? 186 : 114; gridWindowStart = 0; gridRowPitchPx = 0;
@@ -1925,6 +2139,152 @@ public class MainActivity extends Activity {
         LinearLayout page = col(); homePage = page;
         // Tight top/bottom so 最近添加 whole card shows above the nav.
         page.setPadding(dp(padDp()), dp(isTv() ? 27 : 6), dp(padDp()), 0);
+
+        // v0.7.20 Koreplay-style home header (layout learned, self-written):
+        // big capsule tabs + category bar + station title/tool row.
+        if (tab == 0) {
+            // v0.7.27: 首页 = 豆瓣三胶囊; 本地 = 片库 (no capsule row)
+            String[] modes = homeMode == 1 ? new String[0]
+                    : new String[]{"热播", "Top250", "榜单"};
+            int[] modeIds = {0, 2, 3};
+            LinearLayout modeRow = new LinearLayout(this);
+            modeRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < modes.length; i++) {
+                TextView m = tv(modes[i], isTv() ? 17 : 15, modeIds[i] == homeMode ? 0xFF0B1220 : SUB);
+                m.setGravity(Gravity.CENTER);
+                m.getPaint().setFakeBoldText(true);
+                m.setBackground(modeIds[i] == homeMode
+                        ? gradBg(0xFF2FD4F2, 0xFF8B7CF6, R_PILL)
+                        : strokeBg(CARD, CARD_LINE, R_PILL));
+                m.setSingleLine(true);
+                m.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                m.setPadding(dp(2), dp(13), dp(2), dp(13));
+                m.setFocusable(true);
+                final int mi = modeIds[i];
+                m.setOnClickListener(v -> { homeMode = mi; lastChartMode = mi; curCategory = "全部"; curQuery = ""; gridWindowStart = 0; showHome(0); });
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(50), 1);
+                mlp.setMargins(i == 0 ? 0 : dp(8), 0, 0, 0);
+                modeRow.addView(m, mlp);
+            }
+            if (modes.length > 0) page.addView(modeRow);
+            // Category bar (v0.7.22): horizontal-scroll chips, single
+            // line + ellipsis, fixed height; long category names used
+            // to wrap vertically and stretch the bar. \u2228 still
+            // expands the full chip row below.
+            LinearLayout catBar = new LinearLayout(this);
+            catBar.setOrientation(LinearLayout.HORIZONTAL);
+            catBar.setGravity(Gravity.CENTER_VERTICAL);
+            catBar.setBackground(strokeBg(CARD, CARD_LINE, 22));
+            catBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+            java.util.Map<String, Integer> cc0 = categoryCounts();
+            List<String> quickCats = new ArrayList<>();
+            quickCats.add("\u5168\u90e8");
+            if (Douban.isChartMode(homeMode) && chartSource() == 1) {
+                for (Tmdb.Section sec : Tmdb.sectionsFor(homeMode))
+                    if (!quickCats.contains(sec.label)) quickCats.add(sec.label);
+            } else if (Douban.isChartMode(homeMode)) {
+                for (Douban.Section sec : Douban.sectionsFor(homeMode))
+                    if (!quickCats.contains(sec.label)) quickCats.add(sec.label);
+            } else {
+            for (String c : categories())
+                if (!c.equals("\u5168\u90e8") && !c.equals("\u6536\u85cf") && !c.startsWith("\u7247\u6e90\uff1a")
+                        && quickCats.size() < 10) quickCats.add(c);
+            if (!quickCats.contains(curCategory)
+                    && !curCategory.equals("\u6536\u85cf")
+                    && !curCategory.startsWith("\u7247\u6e90\uff1a"))
+                quickCats.add(1, curCategory);
+            }
+            HorizontalScrollView catScroll = new HorizontalScrollView(this);
+            catScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout catRow = new LinearLayout(this);
+            catRow.setOrientation(LinearLayout.HORIZONTAL);
+            catRow.setGravity(Gravity.CENTER_VERTICAL);
+            for (String c : quickCats) {
+                TextView t = tv(Core.shortCategory(c), T_BODY,
+                        c.equals(curCategory) ? TXT : SUB);
+                t.setGravity(Gravity.CENTER);
+                if (c.equals(curCategory)) t.getPaint().setFakeBoldText(true);
+                t.setSingleLine(true);
+                t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                t.setMaxWidth(dp(150));
+                t.setPadding(dp(12), dp(9), dp(12), dp(9));
+                t.setFocusable(true);
+                t.setOnClickListener(v -> { curCategory = c; gridWindowStart = 0; showHome(0); });
+                catRow.addView(t, new LinearLayout.LayoutParams(-2, dp(40)));
+            }
+            catScroll.addView(catRow);
+            catBar.addView(catScroll, new LinearLayout.LayoutParams(0, dp(52), 1));
+            TextView expand = tv(catExpanded ? "\u2227" : "\u2228", 18, SUB);
+            expand.setGravity(Gravity.CENTER);
+            expand.setSingleLine(true);
+            expand.setBackground(strokeBg(CARD2, CARD_LINE, R_PILL));
+            expand.setFocusable(true);
+            expand.setOnClickListener(v -> { catExpanded = !catExpanded; showHome(0); });
+            LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(dp(48), dp(40));
+            expLp.setMargins(dp(6), 0, 0, 0);
+            catBar.addView(expand, expLp);
+            LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(-1, dp(64));
+            catLp.setMargins(0, dp(12), 0, dp(4));
+            page.addView(catBar, catLp);
+            // Station title + icon tools row.
+            LinearLayout stRow = new LinearLayout(this);
+            stRow.setOrientation(LinearLayout.HORIZONTAL);
+            stRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout stTitles = new LinearLayout(this);
+            stTitles.setOrientation(LinearLayout.VERTICAL);
+            String[] modeSub = chartSource() == 1
+                    ? new String[]{Tmdb.modeSub(0), Tmdb.modeSub(1), Tmdb.modeSub(2), Tmdb.modeSub(3)}
+                    : new String[]{Douban.modeSub(0), Douban.modeSub(1), Douban.modeSub(2), Douban.modeSub(3)};
+            TextView stName = tv(homeMode == 1 ? "本地片库" : (chartSource() == 1 ? "TMDB ▾" : "豆瓣 ▾"), 20, TXT);
+            stName.getPaint().setFakeBoldText(true);
+            stName.setSingleLine(true);
+            stName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            stTitles.addView(stName);
+            if (homeMode != 1) {
+                stName.setFocusable(true);
+                stName.setContentDescription("首页内容");
+                stName.setOnClickListener(v -> showHomeContentPicker(""));
+            }
+            homeModeSubBase = modeSub[homeMode];
+            homeModeSubTv = tv(homeModeSubBase + " · "
+                    + (Douban.isChartMode(homeMode)
+                        ? chartEntries.getOrDefault(chartKey(homeMode),
+                            java.util.Collections.emptyList()).size()
+                        : cc0.getOrDefault("全部", 0)) + " 部", 11, SUB);
+            homeModeSubTv.setSingleLine(true);
+            homeModeSubTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            stTitles.addView(homeModeSubTv);
+            stRow.addView(stTitles, new LinearLayout.LayoutParams(0, -2, 1));
+            String[][] tools = {{"⟳", "scan"}, {"▦", "sources"}, {"★", "fav"}, {"⊞", "cols"}};
+            for (String[] tool : tools) {
+                TextView ic = tv(tool[0], 20, 0xFF2FD4F2);
+                ic.setGravity(Gravity.CENTER);
+                ic.setPadding(dp(7), dp(8), dp(7), dp(8));
+                ic.setFocusable(true);
+                ic.setContentDescription(tool[1].equals("scan") ? "扫描"
+                        : tool[1].equals("sources") ? "片源"
+                        : tool[1].equals("fav") ? "收藏" : "列数");
+                ic.setOnClickListener(v -> {
+                    if (tool[1].equals("scan") && Douban.isChartMode(homeMode)) {
+                        ensureChart(homeMode, true);
+                    }
+                    else if (tool[1].equals("scan")) { if (!scanning) startScan(); }
+                    else if (tool[1].equals("fav")) { curCategory = "收藏"; showHome(1); }
+                    else if (tool[1].equals("sources")) { saveScrollState(); showSettings(); }
+                    else {
+                        int c = gridCols() % 4 + 1;
+                        if (c < 2) c = 2;
+                        prefs.edit().putInt("gridCols", c).apply();
+                        toast("海报墙 " + c + " 列");
+                        showHome(0);
+                    }
+                });
+                stRow.addView(ic);
+            }
+            LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
+            stLp.setMargins(0, dp(12), 0, dp(2));
+            page.addView(stRow, stLp);
+        }
         // Header banner
         LinearLayout banner = new LinearLayout(this);
         banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -1951,11 +2311,13 @@ public class MainActivity extends Activity {
         banner.addView(logo, logoLp);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView appName = tv("GAOGAO放映厅", T_TITLE2, TXT);
+        TextView appName = tv("GAOGAO放映厅", 17, TXT);
         appName.getPaint().setFakeBoldText(true);
-        appName.setLetterSpacing(0.04f);
+        appName.setLetterSpacing(0.02f);
+        appName.setSingleLine(true);
+        appName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titles.addView(appName);
-        countTv = tv("", T_SMALL, ON_BANNER);
+        countTv = tv("", T_CAPTION, ON_BANNER);
         countTv.setSingleLine(true);
         countTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         countTv.setPadding(0, dp(2), 0, 0);
@@ -1978,6 +2340,23 @@ public class MainActivity extends Activity {
         });
         banner.addView(bScan);
         page.addView(banner);
+        // v0.7.16 connectivity status bar (tap = re-probe)
+        connBar = tv(connText.isEmpty() ? "\u25cb \u6b63\u5728\u6d4b\u7247\u6e90\u8fde\u901a\u2026" : connText, T_SMALL, connColor);
+        connBar.setTextSize(T_CAPTION);
+        connBar.setMaxLines(2);
+        connBar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        connBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        connBar.setBackground(strokeBg(CARD, CARD_LINE, R_BTN));
+        connBar.setFocusable(true);
+        LinearLayout.LayoutParams connLp = new LinearLayout.LayoutParams(-1, -2);
+        connLp.setMargins(0, dp(8), 0, 0);
+        connBar.setLayoutParams(connLp);
+        connBar.setOnClickListener(v -> probeConn());
+        page.addView(connBar);
+        if (connProbePending && !locked && !demoMode) {
+            connProbePending = false;
+            ui.post(this::probeConn);
+        }
         View sp1 = new View(this); page.addView(sp1, new LinearLayout.LayoutParams(-1, 0));
         statusTv = tv("", T_SMALL, SUB);
         statusTv.setVisibility(View.GONE);
@@ -2056,7 +2435,7 @@ public class MainActivity extends Activity {
             chipRow.addView(c);
         }
         chipScroll.addView(chipRow);
-        page.addView(chipScroll);
+        if (tab != 0 || catExpanded) page.addView(chipScroll);
         View sp2 = new View(this); page.addView(sp2, new LinearLayout.LayoutParams(-1, 0));
         // Active genre/actor filter (from detail chips)
         if (!filterGenre.isEmpty() || !filterActor.isEmpty()) {
@@ -2079,10 +2458,14 @@ public class MainActivity extends Activity {
         emptyLp.setMargins(0, dp(12), 0, dp(6));
         emptyTv.setLayoutParams(emptyLp);
         emptyTv.setVisibility(View.GONE);
+        emptyTv.setOnClickListener(v -> {
+            if (curTab == 0 && Douban.isChartMode(homeMode))
+                ensureChart(homeMode, true);
+        });
         page.addView(emptyTv);
         // Rows only on the plain home view
         homeBuilding = true;
-        if (tab == 0 && curCategory.equals("全部") && curQuery.isEmpty()
+        if (tab == 0 && homeMode == 1 && curCategory.equals("全部") && curQuery.isEmpty()
                 && filterGenre.isEmpty() && filterActor.isEmpty()) {
             View resumeCard = resumeCard();
             if (resumeCard != null) page.addView(resumeCard);
@@ -2102,6 +2485,11 @@ public class MainActivity extends Activity {
             page.addView(homeAllHeader);
         } else if (tab == 1) {
             page.addView(sectionHeader("★ 我的收藏", catCounts.getOrDefault("收藏", 0)));
+        } else if (tab == 0 && curQuery.isEmpty()) {
+            String[] mh = {Douban.modeTitle(0), Douban.modeTitle(1),
+                    Douban.modeTitle(2), Douban.modeTitle(3)};
+            homeAllHeader = sectionHeader(mh[homeMode], 0);
+            page.addView(homeAllHeader);
         }
         homeBuilding = false;
         grid = new GridView(this);
@@ -2128,7 +2516,7 @@ public class MainActivity extends Activity {
             public Object getItem(int i) { return shown.get(gridWindowStart + i); }
             public long getItemId(int i) { return gridWindowStart + i; }
             public View getView(int i, View cv, ViewGroup parent) {
-                LinearLayout cell; ImageView iv; TextView tt, sub, badge, wBadge, nBadge, cBadge;
+                LinearLayout cell, qBox; ImageView iv; TextView tt, sub, badge, wBadge, nBadge, cBadge, rBadge;
                 if (cv == null) {
                     cell = new LinearLayout(MainActivity.this);
                     cell.setOrientation(LinearLayout.VERTICAL);
@@ -2161,20 +2549,34 @@ public class MainActivity extends Activity {
                     frame.addView(nBadge);
                     cBadge = countBadge("");
                     frame.addView(cBadge);
+                    rBadge = tv("", T_CAPTION, Color.WHITE);
+                    rBadge.getPaint().setFakeBoldText(true);
+                    rBadge.setBackground(gradBg(0xFF1FB6D4, 0xFF7B6CF0, R_PILL));
+                    rBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+                    FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(-2, -2,
+                            Gravity.BOTTOM | Gravity.START);
+                    rlp.setMargins(dp(6), 0, 0, dp(6));
+                    frame.addView(rBadge, rlp);
+                    qBox = new LinearLayout(MainActivity.this);
+                    qBox.setOrientation(LinearLayout.VERTICAL);
+                    FrameLayout.LayoutParams qlp = new FrameLayout.LayoutParams(-2, -2,
+                            Gravity.TOP | Gravity.START);
+                    qlp.setMargins(dp(6), dp(6), 0, 0);
+                    frame.addView(qBox, qlp);
                     cell.addView(frame);
-                    tt = tv("", T_SMALL, TXT); tt.setMaxLines(1);
+                    tt = tv("", T_SMALL, TXT); tt.setSingleLine(true); tt.setMaxLines(1);
                     tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     tt.setPadding(0, dp(4), 0, 0);
-                    sub = tv("", T_CAPTION, SUB); sub.setMaxLines(1);
+                    sub = tv("", T_CAPTION, SUB); sub.setSingleLine(true); sub.setMaxLines(1);
                     sub.setPadding(0, dp(1), 0, 0);
                     sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     cell.addView(tt); cell.addView(sub);
-                    cell.setTag(new Object[]{iv, tt, sub, badge, wBadge, nBadge, cBadge});
+                    cell.setTag(new Object[]{iv, tt, sub, badge, wBadge, nBadge, cBadge, qBox, rBadge});
                 } else {
                     cell = (LinearLayout) cv;
                     Object[] o = (Object[]) cell.getTag();
                     iv = (ImageView) o[0]; tt = (TextView) o[1];
-                    sub = (TextView) o[2]; badge = (TextView) o[3]; wBadge = (TextView) o[4]; nBadge = (TextView) o[5]; cBadge = (TextView) o[6];
+                    sub = (TextView) o[2]; badge = (TextView) o[3]; wBadge = (TextView) o[4]; nBadge = (TextView) o[5]; cBadge = (TextView) o[6]; qBox = (LinearLayout) o[7]; rBadge = (TextView) o[8];
                 }
                 Core.Item it = shown.get(gridWindowStart + i);
                 int pw = posterW();
@@ -2182,12 +2584,19 @@ public class MainActivity extends Activity {
                 tt.setText(it.title);
                 sub.setText((it.year.isEmpty() ? "" : it.year + " · ") + Core.shortCategory(it.category));
                 String gb = badgeByUrl.get(it.videoUrl);
+                Douban.Entry ce2 = chartByUrl.get(it.videoUrl);
+                if (curTab == 0 && homeMode == 2 && ce2 != null)
+                    gb = "#" + ce2.rank;
                 cBadge.setText(gb == null ? "" : gb);
                 cBadge.setVisibility(gb == null || gb.isEmpty() ? View.GONE : View.VISIBLE);
                 badge.setVisibility(isFav(it) ? View.VISIBLE : View.GONE);
                 wBadge.setVisibility(isWatched(it) ? View.VISIBLE : View.GONE);
                 placeNewBadge(nBadge, isFav(it));
                 nBadge.setVisibility(isNew(it) || newGroupUrls.contains(it.videoUrl) ? View.VISIBLE : View.GONE);
+                double rv = Core.ratingValue(it.rating);
+                rBadge.setText(rv > 0 ? "评分:" + it.rating : "");
+                rBadge.setVisibility(rv > 0 ? View.VISIBLE : View.GONE);
+                fillQualityBadges(qBox, it);
                 loadPoster(it, iv);
                 return cell;
             }
@@ -2202,7 +2611,10 @@ public class MainActivity extends Activity {
         grid.setOnItemClickListener((p, v, i, id) -> {
             Core.Item selIt = shown.get(gridWindowStart + i);
             homeFocusUrl = selIt.videoUrl; homeFocusIdx = gridWindowStart + i;
-            showDetail(selIt);
+            Douban.Entry ce = chartByUrl.get(selIt.videoUrl);
+            if (curTab == 0 && Douban.isChartMode(homeMode) && ce != null)
+                openChartEntry(ce);
+            else showDetail(selIt);
         });
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> p, View v, int i, long id) {
@@ -2247,12 +2659,15 @@ public class MainActivity extends Activity {
         outer.setPadding(0, 0, 0, dp(16));
         sv.setClipToPadding(false);
         sv.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (tab == 1) favScrollY = y; else if (homeMode == 1) localScrollY = y; else homeScrollY = y;
             scheduleRefill(200);
             maybeShiftGridWindow(y);
         });
         sv.addView(outer);
         homeSv = sv;
-        setContentView(withNav(sv, tab));
+        setContentView(withNav(sv, tab == 1 ? 3 : (homeMode == 1 ? 1 : 0)));
+        final int restoreY = tab == 1 ? favScrollY : (homeMode == 1 ? localScrollY : homeScrollY);
+        if (restoreY > 0) sv.post(() -> sv.scrollTo(0, restoreY));
         refresh();
         if (isTv()) restoreHomeFocus();
         else if (homeSpacers != null) sv.post(() -> fitHomeFirstScreen(fitToken, 0));
@@ -2371,6 +2786,47 @@ public class MainActivity extends Activity {
         return prefs.getBoolean("pinOn", false)
                 && !prefs.getString("pinHash", "").isEmpty();
     }
+    // v0.7.15 后台隐藏内容: follows the privacy lock by default
+    // (pref hideBg defaults true), switchable in settings.
+    boolean hideBgEnabled() {
+        return Core.shouldHideBackground(pinEnabled(),
+                prefs.getBoolean("hideBg", true));
+    }
+    void applySecureFlag() {
+        try {
+            if (hideBgEnabled())
+                getWindow().addFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE);
+            else
+                getWindow().clearFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE);
+        } catch (Throwable ignored) {}
+    }
+    void showPrivacyCover() {
+        if (!hideBgEnabled() || locked || privacyCover != null) return;
+        try {
+            FrameLayout cover = new FrameLayout(this);
+            cover.setBackgroundColor(0xFF0B0B10);
+            TextView t = tv("GAOGAO放映厅\n内容已隐藏", T_TITLE, 0xFFFFFFFF);
+            t.setGravity(Gravity.CENTER);
+            FrameLayout.LayoutParams lp =
+                    new FrameLayout.LayoutParams(-2, -2);
+            lp.gravity = Gravity.CENTER;
+            cover.addView(t, lp);
+            cover.setClickable(true);
+            ((android.view.ViewGroup) getWindow().getDecorView())
+                    .addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            privacyCover = cover;
+        } catch (Throwable ignored) {}
+    }
+    void hidePrivacyCover() {
+        if (privacyCover == null) return;
+        try {
+            ((android.view.ViewGroup) privacyCover.getParent())
+                    .removeView(privacyCover);
+        } catch (Throwable ignored) {}
+        privacyCover = null;
+    }
     void checkOutroSkip() {
         if (playing == null || player == null || !playerReady || outroTriggered)
             return;
@@ -2408,6 +2864,7 @@ public class MainActivity extends Activity {
         Button bCols = btn("");
         Button bSplash = btn("");
         Button bLocalArt = btn("");
+        Button bDiag = btn("");
         Runnable upd = () -> {
             bSplash.setText("开机画面：" + (prefs.getBoolean("splashOn", true)
                     ? "开（4 秒 · 点按可跳过）" : "关") + " · 点按开关");
@@ -2418,11 +2875,13 @@ public class MainActivity extends Activity {
                     ? "开（最后 " + prefs.getInt("skipOutroSec", 0) + " 秒）" : "关")
                     + " · 点按开关");
             bCols.setText("海报墙列数：" + gridCols() + " 列 · 点按切换 2/3/4");
+            bDiag.setText("播放诊断行：" + (prefs.getBoolean("playDiagOn", false)
+                    ? "开（编码/分辨率/解码器）" : "关") + " · 点按开关");
             bLocalArt.setText("本地海报优先：" + (prefs.getBoolean("localArtFirst", true)
                     ? "开（poster/backdrop/logo 用你自己的）" : "关（在线优先，无在线仍用本地）")
                     + " · 点按开关");
         };
-        for (Button b : new Button[]{bIntro, bOutro, bCols, bSplash, bLocalArt})
+        for (Button b : new Button[]{bIntro, bOutro, bCols, bSplash, bLocalArt, bDiag})
             b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         bSplash.setOnClickListener(v -> {
             boolean on = !prefs.getBoolean("splashOn", true);
@@ -2481,8 +2940,15 @@ public class MainActivity extends Activity {
             toast("已保存：片头 " + a + " 秒 · 片尾 " + b + " 秒");
         });
         card.addView(bSaveSec);
+        bDiag.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("playDiagOn", false);
+            prefs.edit().putBoolean("playDiagOn", on).apply();
+            upd.run();
+            toast(on ? "播放诊断行已开，播放页左上显示" : "播放诊断行已关");
+        });
         card.addView(bCols);
         card.addView(bLocalArt);
+        card.addView(bDiag);
         card.addView(bSplash);
         TextView tip = tv("默认关闭，设好秒数再打开开关；续播已过片头不会重复跳，"
                 + "播放页「更多」里可临时开关。", T_SMALL, SUB);
@@ -2531,6 +2997,25 @@ public class MainActivity extends Activity {
                 toast(on ? "指纹解锁已开" : "指纹解锁已关，只输密码");
             });
             card.addView(bBio);
+            Button bHide = btn("");
+            bHide.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            Runnable hideUpd = () -> bHide.setText("后台隐藏内容："
+                    + (prefs.getBoolean("hideBg", true)
+                    ? "开 · 点按关闭" : "关 · 点按开启"));
+            hideUpd.run();
+            bHide.setOnClickListener(v -> {
+                boolean on = !prefs.getBoolean("hideBg", true);
+                prefs.edit().putBoolean("hideBg", on).apply();
+                applySecureFlag();
+                hideUpd.run();
+                toast(on ? "后台隐藏已开：最近任务不露海报标题，截屏也被挡"
+                        : "后台隐藏已关");
+            });
+            card.addView(bHide);
+            TextView hideTip = tv("开着时切后台/最近任务缩略图不露海报和标题，"
+                    + "回来先锁屏；代价是应用内截屏也会被挡。", T_SMALL, SUB);
+            hideTip.setPadding(dp(2), dp(2), dp(2), dp(6));
+            card.addView(hideTip);
             Button bChange = btn("修改 PIN（需验旧 PIN）");
             bChange.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
             bChange.setOnClickListener(v -> pinPrompt("验证旧 PIN", pin -> {
@@ -2543,7 +3028,9 @@ public class MainActivity extends Activity {
             bOff.setOnClickListener(v -> pinPrompt("验证 PIN", pin -> {
                 if (verifyPinInput(pin)) {
                     prefs.edit().putBoolean("pinOn", false)
-                            .remove("pinHash").remove("pinSalt").remove("bioOn").apply();
+                            .remove("pinHash").remove("pinSalt").remove("bioOn")
+                            .remove("hideBg").apply();
+                    applySecureFlag();
                     toast("隐私锁已关闭");
                     showSettingsPage();
                 } else toast("PIN 不对");
@@ -2569,7 +3056,8 @@ public class MainActivity extends Activity {
                         .putString("pinSalt", sb.toString())
                         .putString("pinHash", Core.pinHash(pin1, sb.toString()))
                         .apply();
-                toast("隐私锁已开启");
+                applySecureFlag();
+                toast("隐私锁已开启，后台隐藏默认开");
                 showSettingsPage();
             });
         });
@@ -2592,9 +3080,11 @@ public class MainActivity extends Activity {
     }
     void unlockApp() {
         locked = false;
+        connProbePending = true; // v0.7.16: re-probe after unlock
         lockScreenVisible = false;
         backgroundAt = 0;
-        showHome(curTab == 1 ? 1 : 0);
+        showHome(curTab == 3 ? 1 : 0);
+        maybeResumePendingInstall();
     }
     boolean bioAvailable() {
         try {
@@ -2762,6 +3252,113 @@ public class MainActivity extends Activity {
         if (bioEnabled()) ui.postDelayed(() -> promptFingerprint(), 400);
     }
 
+    // ---------- Plugin architecture phase 1 (v0.7.21) ----------
+    void loadPluginState() {
+        for (String id : new String[]{Plugin.ID_PY, Plugin.ID_JS, Plugin.ID_JAR})
+            Plugin.setRuntimeEnabled(id,
+                    !prefs.getBoolean("plugin_off_" + id, false));
+    }
+    String deviceAbi() {
+        String[] abis = android.os.Build.SUPPORTED_ABIS;
+        return abis != null && abis.length > 0 ? abis[0] : "";
+    }
+    View pluginCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("插件管理");
+        t.setPadding(dp(2), 0, 0, dp(4)); card.addView(t);
+        TextView sub = tv("宿主 API " + Plugin.HOST_API + " · 本机 "
+                + deviceAbi() + "。本地片库和在线源是核心，不能停；"
+                + "三个运行时可停，停了对应源在在线页会锁住、不会运行。",
+                T_SMALL, SUB);
+        sub.setLineSpacing(dp(3), 1.1f);
+        sub.setPadding(dp(2), 0, dp(2), dp(8));
+        card.addView(sub);
+        Plugin.Registry reg = Plugin.builtinRegistry(APP_VERSION);
+        for (Plugin.Manifest m : reg.plugins()) {
+            boolean on = Plugin.runtimeEnabled(m.id);
+            String compat = Plugin.compatError(m, Plugin.HOST_API,
+                    deviceAbi(), android.os.Build.VERSION.SDK_INT);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView info = tv((on ? "● " : "○ ") + m.name + " v" + m.version
+                    + (m.core ? " · 核心" : " · 运行时")
+                    + "\n" + m.description
+                    + (compat.isEmpty() ? "" : "\n⚠ " + compat),
+                    T_SMALL, on ? TXT : SUB);
+            info.setLineSpacing(dp(3), 1.1f);
+            info.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            info.setPadding(dp(2), dp(6), dp(6), dp(6));
+            row.addView(info);
+            if (m.canDisable()) {
+                CheckBox sw = new CheckBox(this);
+                sw.setText(on ? "开" : "关");
+                sw.setChecked(on);
+                sw.setOnCheckedChangeListener((v, checked) -> {
+                    prefs.edit().putBoolean("plugin_off_" + m.id, !checked).apply();
+                    Plugin.setRuntimeEnabled(m.id, checked);
+                    toast(m.name + (checked ? " 已开启" : " 已停用，对应源已锁"));
+                    showSettingsPage();
+                });
+                row.addView(sw);
+            } else {
+                TextView core = tv("核心\n不可停", T_CAPTION, FAINT);
+                core.setGravity(Gravity.CENTER);
+                row.addView(core);
+            }
+            card.addView(row);
+        }
+        // External plugin manifest/catalog validation entry point:
+        // protocol is wired (parse + compat + checksum format),
+        // downloading/loading external code is not enabled yet.
+        TextView extTip = tv("外部插件：粘贴插件清单或 catalog JSON 可先校验"
+                + "兼容性（宿主 API / 架构 / sha256）；外部代码下载加载还没开放。",
+                T_CAPTION, FAINT);
+        extTip.setLineSpacing(dp(3), 1.1f);
+        extTip.setPadding(dp(2), dp(10), dp(2), dp(4));
+        card.addView(extTip);
+        EditText extField = field("粘贴清单 / catalog JSON", "", false);
+        extField.setSingleLine(false);
+        extField.setMinLines(2);
+        card.addView(extField);
+        TextView extStatus = tv("", T_SMALL, SUB);
+        extStatus.setLineSpacing(dp(3), 1.1f);
+        extStatus.setPadding(dp(2), dp(4), dp(2), dp(4));
+        extStatus.setTextIsSelectable(true);
+        Button bValidate = btn("校验外部插件清单");
+        bValidate.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bValidate.setOnClickListener(v -> {
+            String json = extField.getText().toString().trim();
+            if (json.isEmpty()) { toast("先粘贴 JSON"); return; }
+            if (json.contains("\"entries\"")) {
+                List<String> skipped = new ArrayList<>();
+                List<Plugin.Manifest> ok = Plugin.parseCatalog(json,
+                        Plugin.HOST_API, deviceAbi(),
+                        android.os.Build.VERSION.SDK_INT, skipped);
+                StringBuilder sb = new StringBuilder();
+                for (Plugin.Manifest m : ok)
+                    sb.append("✓ ").append(m.name).append(" v")
+                      .append(m.version).append("（").append(m.abi)
+                      .append("）兼容，可装\n");
+                for (String s : skipped) sb.append("✗ ").append(s).append("\n");
+                if (sb.length() == 0) sb.append("catalog 里没有插件条目");
+                extStatus.setText(sb.toString().trim());
+            } else {
+                Plugin.Manifest m = Plugin.parseManifest(json);
+                if (m == null) { extStatus.setText("✗ 不是合法的清单 JSON"); return; }
+                String err = Plugin.compatError(m, Plugin.HOST_API,
+                        deviceAbi(), android.os.Build.VERSION.SDK_INT);
+                extStatus.setText(err.isEmpty()
+                        ? "✓ " + m.name + " v" + m.version + "（" + m.abi
+                          + "）兼容，清单校验通过；下载加载还没开放"
+                        : "✗ " + m.name + "：" + err);
+            }
+        });
+        card.addView(bValidate);
+        card.addView(extStatus);
+        return card;
+    }
+
     // ---------- In-app update via GitHub Releases (v0.4.15) ----------
     View updateCard() {
         LinearLayout card = cardBox();
@@ -2801,6 +3398,16 @@ public class MainActivity extends Activity {
             bDl.setOnClickListener(v -> downloadAndInstall(pendingRelease));
             card.addView(bDl);
         }
+        if (downloadedApk != null && downloadedApk.isFile() && !updateBusy) {
+            Button bRetry = btnPrimary("↻ 重试安装（已下载，不用重下）");
+            bRetry.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+            bRetry.setOnClickListener(v -> launchInstaller(downloadedApk));
+            card.addView(bRetry);
+            Button bOpen = btn("打开已下载的安装包（" + downloadedApk.getName() + "）");
+            bOpen.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            bOpen.setOnClickListener(v -> openDownloadedApk());
+            card.addView(bOpen);
+        }
         Button bCopy = btn("复制下载页链接");
         bCopy.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         bCopy.setOnClickListener(v -> {
@@ -2825,7 +3432,7 @@ public class MainActivity extends Activity {
     void setUpdateStatus(String msg, boolean rebuild) {
         updateStatus = msg;
         ui.post(() -> {
-            if (rebuild) { if (curTab == 3) showSettingsPage(); }
+            if (rebuild) { if (curTab == 4) showSettingsPage(); }
             else if (updateStatusTv != null && updateStatusTv.isAttachedToWindow()) {
                 updateStatusTv.setText(updateStatus);
                 updateStatusTv.setVisibility(
@@ -2989,15 +3596,34 @@ public class MainActivity extends Activity {
         } catch (Exception e) { /* empty set fails verification */ }
         return out;
     }
+    File updateApkFile(Core.ReleaseInfo r) {
+        // Fixed .apk filename (never .bin): gaogao-poster-wall-<tag>.apk
+        String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
+        return new File(ApkProvider.updateDir(this),
+                "gaogao-poster-wall-" + safeTag + ".apk");
+    }
     void downloadAndInstall(Core.ReleaseInfo r) {
-        if (updateBusy || r == null || r.apkUrl.isEmpty()) return;
+        if (updateBusy || installInFlight || r == null || r.apkUrl.isEmpty()) return;
+        // Already downloaded + verified: install directly, no re-download.
+        File existing = updateApkFile(r);
+        if (Core.reuseDownloadedApk(existing.length(), r.apkSize)
+                && verifyApkSignature(existing)) {
+            downloadedApk = existing;
+            launchInstaller(existing);
+            return;
+        }
         if (!getPackageManager().canRequestPackageInstalls()) {
-            toast("先允许本应用安装未知应用，再回来点下载");
+            // Guide to settings; on return we continue automatically.
+            awaitingInstallPerm = true;
+            permPendingRelease = r;
+            setUpdateStatus("先在系统设置里允许「GAOGAO放映厅」安装未知应用，"
+                    + "回来会自动继续，不用重新点。", true);
             try {
                 startActivity(new Intent(
                         android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName())));
             } catch (Exception e) {
+                awaitingInstallPerm = false;
                 toast("打开系统设置失败，请手动允许安装未知应用");
             }
             return;
@@ -3005,9 +3631,8 @@ public class MainActivity extends Activity {
         updateBusy = true;
         setUpdateStatus("正在测速选线路…", true);
         pool.execute(() -> {
-            File dir = ApkProvider.updateDir(this);
-            String safeTag = r.tag.replaceAll("[^A-Za-z0-9._-]", "_");
-            File out = new File(dir, "gaogao-poster-wall-" + safeTag + ".apk");
+            File out = updateApkFile(r);
+            File dir = out.getParentFile();
             File part = new File(dir, out.getName() + ".part");
             java.util.List<String[]> lines =
                     raceMirrors(Core.mirrorCandidates(r.apkUrl));
@@ -3064,23 +3689,12 @@ public class MainActivity extends Activity {
                         throw new java.io.IOException("rename failed");
                     if (prefs != null) prefs.edit()
                             .putString("update_line", lineName).apply();
+                    downloadedApk = out;
                     updateBusy = false;
                     setUpdateStatus("下载完成（" + lineName
                             + "，签名校验通过），正在拉起安装器…"
                             + "覆盖安装保留设置和已扫库。", true);
-                    ui.post(() -> {
-                        try {
-                            Intent it = new Intent(Intent.ACTION_VIEW);
-                            it.setDataAndType(ApkProvider.uriFor(out),
-                                    ApkProvider.APK_MIME);
-                            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    | Intent.FLAG_ACTIVITY_NEW_TASK);
-                            startActivity(it);
-                        } catch (Exception e) {
-                            setUpdateStatus("拉起安装器失败，复制下载页链接"
-                                    + "手动下载安装。", true);
-                        }
-                    });
+                    ui.post(() -> launchInstaller(out));
                     return;
                 } catch (Exception e) {
                     lastErr = lineName + "：" + e.getMessage();
@@ -3094,6 +3708,134 @@ public class MainActivity extends Activity {
             setUpdateStatus("下载失败（" + lastErr + "）。所有线路都试过了，"
                     + "换个网络重试，或复制下面的下载页链接手动下载。", true);
         });
+    }
+    /** Install ONLY via PackageInstaller Session (v0.7.30).
+     *  ACTION_VIEW / ACTION_INSTALL_PACKAGE have no handler on the
+     *  user's OnePlus, and the old VIEW fallback masked the real
+     *  session error behind "No Activity found" (2026-12-23,
+     *  v0.7.28 -> v0.7.29). No fallback now: every stage is shown
+     *  in the update card and any exception is reported verbatim
+     *  with its stage. Stale own sessions are abandoned first. */
+    void launchInstaller(File out) {
+        if (out == null || !out.isFile()) {
+            setUpdateStatus("安装包不见了，重新点下载并安装。", true);
+            return;
+        }
+        downloadedApk = out;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            awaitingInstallPerm = true;
+            permPendingRelease = pendingRelease;
+            setUpdateStatus("先在系统设置里允许「GAOGAO放映厅」安装未知应用，"
+                    + "回来会自动继续安装，不用重下。", true);
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                awaitingInstallPerm = false;
+                setUpdateStatus("打开系统设置失败，请手动允许安装未知应用后点重试安装。", true);
+            }
+            return;
+        }
+        if (installInFlight) {
+            setUpdateStatus("安装正在进行，等系统弹窗确认…", true);
+            return;
+        }
+        installInFlight = true;
+        installStartedAt = System.currentTimeMillis();
+        setUpdateStatus("正在提交系统安装（" + out.getName() + "）…", true);
+        pool.execute(() -> {
+            String stage = "清理旧会话";
+            android.content.pm.PackageInstaller.Session session = null;
+            try {
+                android.content.pm.PackageInstaller pi =
+                        getPackageManager().getPackageInstaller();
+                for (android.content.pm.PackageInstaller.SessionInfo si
+                        : pi.getMySessions()) {
+                    try { pi.abandonSession(si.getSessionId()); }
+                    catch (Exception ignored) {}
+                }
+                stage = "创建会话";
+                android.content.pm.PackageInstaller.SessionParams params =
+                        new android.content.pm.PackageInstaller.SessionParams(
+                                android.content.pm.PackageInstaller.SessionParams
+                                        .MODE_FULL_INSTALL);
+                params.setAppPackageName(getPackageName());
+                params.setSize(out.length());
+                if (Build.VERSION.SDK_INT >= 31) {
+                    params.setRequireUserAction(
+                            android.content.pm.PackageInstaller.SessionParams
+                                    .USER_ACTION_REQUIRED);
+                }
+                int sid = pi.createSession(params);
+                stage = "打开会话";
+                session = pi.openSession(sid);
+                stage = "写入安装包";
+                try (OutputStream os = session.openWrite("base.apk", 0, out.length());
+                     FileInputStream fis = new FileInputStream(out)) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+                    session.fsync(os);
+                }
+                stage = "提交会话";
+                Intent cb = new Intent(this, InstallReceiver.class);
+                cb.setAction(InstallReceiver.ACTION);
+                cb.setPackage(getPackageName());
+                int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= 0x02000000; // FLAG_MUTABLE
+                android.app.PendingIntent pending = android.app.PendingIntent
+                        .getBroadcast(this, sid, cb, flags);
+                session.commit(pending.getIntentSender());
+                setUpdateStatus("已提交系统安装（会话 " + sid
+                        + "），等系统弹窗确认…", true);
+            } catch (Exception e) {
+                installInFlight = false;
+                if (session != null) {
+                    try { session.abandon(); } catch (Exception ignored) {}
+                }
+                setUpdateStatus(Core.installErrorText(stage,
+                        e.getClass().getSimpleName(),
+                        String.valueOf(e.getMessage())), true);
+            } finally {
+                if (session != null) {
+                    try { session.close(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+    // "打开已下载的安装包" button: same session-only path, no VIEW.
+    void openDownloadedApk() {
+        if (downloadedApk == null || !downloadedApk.isFile()) {
+            toast("已下载的安装包不在了");
+            return;
+        }
+        launchInstaller(downloadedApk);
+    }
+    // Returned from unknown-sources settings: continue automatically,
+    // reusing the downloaded package when it is already here.
+    void maybeResumePendingInstall() {
+        if (!awaitingInstallPerm || locked) return;
+        if (!getPackageManager().canRequestPackageInstalls()) return;
+        awaitingInstallPerm = false;
+        Core.ReleaseInfo r = permPendingRelease;
+        permPendingRelease = null;
+        ui.postDelayed(() -> {
+            if (downloadedApk != null && downloadedApk.isFile())
+                launchInstaller(downloadedApk);
+            else if (r != null) downloadAndInstall(r);
+        }, 500);
+    }
+    // Echo a session result recorded while this activity was away.
+    void echoInstallResult() {
+        if (prefs == null || installStartedAt == 0) return;
+        long at = prefs.getLong("install_at", 0);
+        if (at < installStartedAt) return;
+        int status = prefs.getInt("install_status", -99);
+        if (status == -99) return;
+        installStartedAt = 0;
+        if (Core.installStatusAction(status) != 0) installInFlight = false;
+        setUpdateStatus(Core.installStatusText(status,
+                prefs.getString("install_msg", "")), true);
     }
     View watchHistoryCard() {
         LinearLayout card = cardBox();
@@ -3131,12 +3873,399 @@ public class MainActivity extends Activity {
         return card;
     }
     // Settings tab: version, scan/demo shortcuts, about.
+    // Library health / 需要处理 (v0.7.17, learned from VisionMPV):
+    // one place listing 无海报 / 无简介 / 失败文件夹 / ISO 原盘,
+    // tap an item to open its detail. Lists capped for big libraries.
+    int healthIssueCount() {
+        java.util.Set<String> disabled = disabledSrcIds();
+        List<Core.Item> vis = new ArrayList<>();
+        for (Core.Item it : items) if (!it.demo && visibleItem(it, disabled)) vis.add(it);
+        int[] c = Core.healthCounts(vis);
+        return c[1] + c[2] + loadFailedDirs().size();
+    }
+    void showHealthPage() {
+        stopVideo();
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        TextView h = tv("片库体检", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
+        root.addView(h);
+        java.util.Set<String> disabled = disabledSrcIds();
+        List<Core.Item> vis = new ArrayList<>();
+        for (Core.Item it : items) if (!it.demo && visibleItem(it, disabled)) vis.add(it);
+        int[] c = Core.healthCounts(vis);
+        List<Core.FailedDir> failed = loadFailedDirs();
+        // Multi-version films count (from the once-built group cache).
+        resolvedKeysFor(vis);
+        int multiVer = 0;
+        if (groupsByKey != null) for (List<Core.Item> g : groupsByKey.values())
+            if (g.size() > 1 && !isSeriesGroup(g)) multiVer++;
+        LinearLayout sum = cardBox();
+        TextView sumT = sectionTitle("体检结果"); sumT.setPadding(dp(2), 0, 0, dp(8));
+        sum.addView(sumT);
+        StringBuilder sb = new StringBuilder();
+        sb.append("已入库 ").append(c[0]).append(" 部");
+        sb.append("\n无海报 ").append(c[1]).append(" 部 · 无简介 ").append(c[2]).append(" 部");
+        sb.append("\n失败文件夹 ").append(failed.size()).append(" 个 · ISO/IMG 原盘 ")
+                .append(c[3]).append(" 部");
+        sb.append("\n多版本影片 ").append(multiVer).append(" 部（详情里选版本，会记住）");
+        if (c[1] + c[2] + failed.size() == 0)
+            sb.append("\n\n没有需要处理的，片库很健康 ✓");
+        TextView sumTv = tv(sb.toString(), T_SMALL, SUB);
+        sumTv.setLineSpacing(dp(4), 1.15f);
+        sum.addView(sumTv);
+        root.addView(sum);
+        if (!failed.isEmpty()) {
+            LinearLayout card = cardBox();
+            TextView t = sectionTitle("失败文件夹 · " + failed.size() + " 个");
+            t.setPadding(dp(2), 0, 0, dp(8)); card.addView(t);
+            int n = 0;
+            for (Core.FailedDir d : failed) {
+                if (++n > 50) break;
+                TextView row = tv("· " + (d.rel.isEmpty() ? "(根目录)" : d.rel)
+                        + (d.reason.isEmpty() ? "" : "（" + d.reason + "）"), T_SMALL, SUB);
+                row.setLineSpacing(dp(3), 1.1f);
+                row.setPadding(0, dp(2), 0, dp(2));
+                card.addView(row);
+            }
+            if (failed.size() > 50)
+                card.addView(tv("…还有 " + (failed.size() - 50) + " 个没列出", T_CAPTION, FAINT));
+            Button b = btn("重试失败文件夹");
+            b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+            b.setOnClickListener(v -> retryFailedDirs());
+            card.addView(b);
+            root.addView(card);
+        }
+        addHealthSection(root, vis, 1, "无海报", "文件夹里放 poster.jpg 后重新扫描即可");
+        addHealthSection(root, vis, 2, "无简介", ".nfo 里没有简介，或还没刮到；点开可看文件名");
+        addHealthSection(root, vis, 4, "ISO/IMG 原盘", "原生播不了，详情里可用其他播放器打开");
+        Button back = btn("← 返回设置");
+        back.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        back.setOnClickListener(v -> showSettingsPage());
+        root.addView(back);
+        setContentView(withNav(sv, 4));
+        focusFirst(root);
+    }
+    void addHealthSection(LinearLayout root, List<Core.Item> vis, int flag,
+                          String title, String hint) {
+        List<Core.Item> list = new ArrayList<>();
+        for (Core.Item it : vis) if ((Core.healthFlags(it) & flag) != 0) list.add(it);
+        if (list.isEmpty()) return;
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle(title + " · " + list.size() + " 部");
+        t.setPadding(dp(2), 0, 0, dp(4)); card.addView(t);
+        TextView hintTv = tv(hint, T_CAPTION, FAINT);
+        hintTv.setPadding(0, 0, 0, dp(6));
+        card.addView(hintTv);
+        int n = 0;
+        for (Core.Item it : list) {
+            if (++n > 100) break;
+            TextView row = tv("· " + it.title
+                    + (it.year.isEmpty() ? "" : " (" + it.year + ")")
+                    + " — " + it.fileName, T_SMALL, TXT);
+            row.setSingleLine(true);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setPadding(dp(4), dp(7), dp(4), dp(7));
+            row.setFocusable(true); row.setClickable(true);
+            row.setBackground(stateBg(0, PRESS, 6));
+            final Core.Item target = it;
+            row.setOnClickListener(v -> showDetail(target));
+            card.addView(row);
+        }
+        if (list.size() > 100)
+            card.addView(tv("…还有 " + (list.size() - 100) + " 部没列出，处理完前面的再来看",
+                    T_CAPTION, FAINT));
+        root.addView(card);
+    }
+
+    boolean openHomeSite() {
+        String k = prefs.getString("homeSiteKey", "");
+        for (Online.Site st : onlineSites)
+            if (st.key.equals(k) && st.supported()) {
+                onlineSite = st; onlineCatId = ""; onlineKeyword = "";
+                onlinePage = 1; onlineCats = recallCats(st);
+                showOnlineSite(null); fetchOnlineList();
+                return true;
+            }
+        toast("首页在线源还没加载，先在在线页加载配置");
+        showOnline();
+        return true;
+    }
+    // 首页内容选择器 (v0.7.27, layout learned from reference):
+    // search + 资料库 group + 在线源 group, check = current.
+    void showHomeContentPicker(String filter) {
+        stopVideo();
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView h = tv("首页内容", 26, TXT); h.getPaint().setFakeBoldText(true);
+        head.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView x = tv("✕", 22, SUB); x.setPadding(dp(10), dp(6), dp(10), dp(6));
+        x.setFocusable(true); x.setContentDescription("关闭");
+        x.setOnClickListener(v -> showHome(0));
+        head.addView(x); root.addView(head);
+        EditText search = field("查找首页内容", filter, false);
+        search.setOnEditorActionListener((v, a, e) -> {
+            showHomeContentPicker(search.getText().toString().trim()); return true;
+        });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, dp(FIELD_H));
+        slp.setMargins(0, dp(12), 0, dp(4)); search.setLayoutParams(slp);
+        root.addView(search);
+        String f = filter == null ? "" : filter.toLowerCase(Locale.ROOT);
+        root.addView(tv("资料库", T_SMALL, SUB));
+        LinearLayout lib = cardBox();
+        String[][] libs = {{"豆", "豆瓣", "0"}, {"T", "TMDB", "1"}, {"▦", "本地片库", "3"}};
+        for (String[] it : libs) {
+            if (!f.isEmpty() && !it[1].toLowerCase(Locale.ROOT).contains(f)) continue;
+            boolean cur = it[2].equals("3") ? homeMode == 1
+                    : homeMode != 1 && chartSource() == Integer.parseInt(it[2]);
+            lib.addView(pickerRow(it[0], it[1], cur, v -> {
+                if (it[2].equals("3")) { homeMode = 1; }
+                else {
+                    prefs.edit().putInt("chartSource", Integer.parseInt(it[2])).apply();
+                    homeMode = lastChartMode == 1 ? 0 : lastChartMode;
+                    if (it[2].equals("1") && Tmdb.cleanToken(
+                            prefs.getString("tmdbToken", "")).isEmpty())
+                        toast("TMDB 还没填 Token，去设置→首页数据源填");
+                }
+                curCategory = "全部"; showHome(0);
+                if (!it[2].equals("3")) ensureChart(homeMode, true);
+            }));
+        }
+        root.addView(lib);
+        root.addView(tv("在线源", T_SMALL, SUB));
+        LinearLayout js = cardBox();
+        int shownSites = 0;
+        for (Online.Site st : onlineSites) {
+            if (!st.supported()) continue;
+            if (!f.isEmpty() && !st.name.toLowerCase(Locale.ROOT).contains(f)) continue;
+            if (++shownSites > 60) break;
+            boolean cur = chartSource() == 2
+                    && st.key.equals(prefs.getString("homeSiteKey", ""));
+            String icon = st.name.isEmpty() ? "◎" : st.name.substring(0, 1);
+            js.addView(pickerRow(icon, st.name, cur, v -> {
+                prefs.edit().putInt("chartSource", 2)
+                        .putString("homeSiteKey", st.key).apply();
+                openHomeSite();
+            }));
+        }
+        if (shownSites == 0)
+            js.addView(tv(onlineSites.isEmpty()
+                    ? "还没加载在线配置，先去在线页加载" : "没找到这个源",
+                    T_SMALL, SUB));
+        root.addView(js);
+        setContentView(withNav(sv, 0));
+    }
+    View pickerRow(String icon, String name, boolean cur,
+                   View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(14), dp(12), dp(14));
+        if (cur) row.setBackground(strokeBg(NAV_SEL, CARD_LINE, 16));
+        TextView ic = tv(icon, 18, ACC); ic.setGravity(Gravity.CENTER);
+        ic.setBackground(strokeBg(CARD2, CARD_LINE, 10));
+        row.addView(ic, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView nm = tv(name, 19, cur ? ACC : TXT);
+        nm.setPadding(dp(14), 0, 0, 0);
+        nm.setSingleLine(true);
+        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(nm, new LinearLayout.LayoutParams(0, -2, 1));
+        if (cur) row.addView(tv("✓", 20, ACC));
+        row.setFocusable(true); row.setContentDescription(name);
+        row.setOnClickListener(click);
+        return row;
+    }
+
+    /** TMDB request with auth-form fallback: some proxies drop the
+     *  Authorization header, some only accept api_key. 401/403 retries
+     *  once with the other form before giving up. */
+    String tmdbFetch(String proxy, Tmdb.Section sec, int page, String token)
+            throws Exception {
+        String tok = Tmdb.cleanToken(token);
+        Map<String, String> hdrs = new HashMap<>();
+        if (tok.contains(".")) hdrs.put("Authorization", "Bearer " + tok);
+        try {
+            return httpGetText(Tmdb.url(proxy, sec, page, tok), hdrs);
+        } catch (Exception e) {
+            String m = String.valueOf(e.getMessage());
+            if (!m.contains("401") && !m.contains("403")) throw e;
+            if (tok.contains(".")) {
+                String u = Tmdb.url(proxy, sec, page, "")
+                        + "&api_key=" + tok;
+                return httpGetText(u, null);
+            }
+            hdrs.put("Authorization", "Bearer " + tok);
+            return httpGetText(Tmdb.url(proxy, sec, page, ""), hdrs);
+        }
+    }
+    String tmdbErrText(Exception e) {
+        String m = String.valueOf(e.getMessage());
+        if (m.contains("401") || m.contains("403"))
+            return "Token 不对（HTTP 401）：长 Token 或短 key 都行，"
+                    + "别带 Bearer 前缀，去设置→首页数据源重填";
+        if (m.toLowerCase(Locale.ROOT).contains("timeout")
+                || m.contains("timed out"))
+            return "代理超时，换个代理地址或稍后重试";
+        return m;
+    }
+    /** movie_hot ships poster:"" upstream; fill from /subject in
+     *  parallel (bounded, best-effort) so the wall is not placeholders. */
+    void backfillDoubanPosters(List<Douban.Entry> entries) {
+        List<Douban.Entry> miss = new ArrayList<>();
+        for (Douban.Entry e : entries)
+            if (e.poster.isEmpty() && !e.id.isEmpty()) miss.add(e);
+        if (miss.isEmpty()) return;
+        if (miss.size() > 60) miss = miss.subList(0, 60);
+        java.util.concurrent.ExecutorService ex =
+                Executors.newFixedThreadPool(8);
+        java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(miss.size());
+        for (Douban.Entry e : miss) ex.execute(() -> {
+            try {
+                String p = Douban.parseSubjectPoster(
+                        httpGetText(Douban.subjectUrl(e.id)));
+                if (!p.isEmpty()) e.poster = p;
+            } catch (Exception ignored) {}
+            latch.countDown();
+        });
+        try { latch.await(25, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException ignored) {}
+        ex.shutdownNow();
+    }
+    View homeSourceCard() {
+        LinearLayout card = cardBox();
+        TextView t = sectionTitle("首页数据源"); t.setPadding(dp(2), 0, 0, dp(6));
+        card.addView(t);
+        card.addView(tv("当前：" + (chartSource() == 1 ? "TMDB"
+                : chartSource() == 2 ? "在线源" : "豆瓣")
+                + "。首页点「豆瓣/TMDB ▾」可换。", T_SMALL, SUB));
+        EditText proxy = field("TMDB 代理地址", prefs.getString("tmdbProxy", Tmdb.DEFAULT_PROXY), false);
+        card.addView(proxy);
+        EditText token = field("TMDB Token（只存本机）", prefs.getString("tmdbToken", ""), true);
+        card.addView(token);
+        TextView tmdbStatus = tv("", T_SMALL, SUB);
+        card.addView(tmdbStatus);
+        Button save = btn("保存并测试 TMDB");
+        save.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        save.setOnClickListener(v -> {
+            String px = proxy.getText().toString().trim();
+            String tok = Tmdb.cleanToken(token.getText().toString());
+            prefs.edit().putString("tmdbProxy", px)
+                    .putString("tmdbToken", tok).apply();
+            if (tok.isEmpty()) {
+                tmdbStatus.setTextColor(0xFFFF7A7A);
+                tmdbStatus.setText("Token 是空的：填长 Token 或短 key 都行，再点保存。");
+                return;
+            }
+            save.setEnabled(false);
+            tmdbStatus.setTextColor(SUB);
+            tmdbStatus.setText("已保存，正在测试 TMDB 连通…");
+            pool.execute(() -> {
+                try {
+                    String body = tmdbFetch(px,
+                            Tmdb.sectionsFor(0).get(0), 1, tok);
+                    int n = Tmdb.parse(body, "本周热门电影").size();
+                    if (n == 0) throw new Exception("返回为空");
+                    ui.post(() -> {
+                        save.setEnabled(true);
+                        tmdbStatus.setTextColor(0xFF7AE2A0);
+                        tmdbStatus.setText("✓ TMDB 通了，拿到 " + n
+                                + " 条，正在切到首页…");
+                        toast("TMDB 通了");
+                        prefs.edit().putInt("chartSource", 1).apply();
+                        for (int m : new int[]{0, 2, 3}) {
+                            chartEntries.remove(10 + m);
+                            chartError.remove(10 + m);
+                            chartFetchedAt.remove(10 + m);
+                        }
+                        homeMode = lastChartMode == 1 ? 0 : lastChartMode;
+                        curCategory = "全部"; curQuery = "";
+                        curTab = 0;
+                        showHome(0);
+                        ensureChart(homeMode, true);
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> {
+                        save.setEnabled(true);
+                        tmdbStatus.setTextColor(0xFFFF7A7A);
+                        tmdbStatus.setText("✗ 没通：" + tmdbErrText(e));
+                    });
+                }
+            });
+        });
+        card.addView(save);
+        return card;
+    }
+    // 设置子目录 (v0.7.27): 分类列表 -> 子页, 返回回列表.
     void showSettingsPage() {
+        if (settingsSection != null) { showSettingsSub(settingsSection); return; }
         stopVideo();
         ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
         LinearLayout root = col(); sv.addView(root);
         TextView h = tv("设置", T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
         root.addView(h);
+        root.addView(tv("GAOGAO放映厅 v" + APP_VERSION + " · 已入库 "
+                + items.size() + " 部", T_SMALL, SUB));
+        String[][] cats = {
+            {"⟳", "常用操作", "扫描 · 管理片源 · 片库体检", "ops"},
+            {"▦", "片库与缓存", "扫库总结 · 简介补全 · 观看记录 · 缓存", "library"},
+            {"⌂", "首页数据源", "豆瓣 / TMDB / 在线源", "home"},
+            {"▶", "播放与隐私", "片头片尾 · 隐私锁 · 小贴士", "play"},
+            {"🧩", "插件管理", "运行时开关 · 外部清单", "plugin"},
+            {"⬇", "软件更新", "检查更新 · 已下载包重试", "update"},
+            {"ⓘ", "关于", "版本 · 入库数", "about"}};
+        LinearLayout list = cardBox();
+        for (String[] c : cats) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(14), dp(12), dp(14));
+            TextView ic = tv(c[0], 18, ACC); ic.setGravity(Gravity.CENTER);
+            ic.setBackground(strokeBg(CARD2, CARD_LINE, 10));
+            row.addView(ic, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(14), 0, 0, 0);
+            TextView nm = tv(c[1], 18, TXT);
+            TextView ds = tv(c[2], T_SMALL, SUB);
+            ds.setSingleLine(true);
+            ds.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(nm); texts.addView(ds);
+            row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(tv("›", 22, SUB));
+            row.setFocusable(true); row.setContentDescription(c[1]);
+            final String key = c[3];
+            row.setOnClickListener(v -> { settingsSection = key; showSettingsSub(key); });
+            list.addView(row);
+        }
+        root.addView(list);
+        setContentView(withNav(sv, 4));
+        focusFirst(root);
+    }
+    void showSettingsSub(String section) {
+        stopVideo();
+        ScrollView sv = new ScrollView(this); sv.setBackgroundColor(BG);
+        LinearLayout root = col(); sv.addView(root);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = tv("‹ 设置", 17, ACC);
+        back.setPadding(dp(4), dp(8), dp(12), dp(8));
+        back.setFocusable(true); back.setContentDescription("返回设置");
+        back.setOnClickListener(v -> { settingsSection = null; showSettingsPage(); });
+        head.addView(back);
+        String title = section.equals("ops") ? "常用操作"
+                : section.equals("library") ? "片库与缓存"
+                : section.equals("home") ? "首页数据源"
+                : section.equals("play") ? "播放与隐私"
+                : section.equals("plugin") ? "插件管理"
+                : section.equals("update") ? "软件更新" : "关于";
+        TextView h = tv(title, T_TITLE, TXT); h.getPaint().setFakeBoldText(true);
+        head.addView(h);
+        root.addView(head);
+        if (section.equals("about")) {
         LinearLayout about = cardBox();
         TextView aboutT = tv("GAOGAO放映厅", T_SECTION, TXT);
         aboutT.getPaint().setFakeBoldText(true);
@@ -3150,7 +4279,11 @@ public class MainActivity extends Activity {
         aboutSub.setPadding(0, dp(2), 0, 0);
         about.addView(aboutSub);
         root.addView(about);
-        root.addView(updateCard());
+        }
+        if (section.equals("home")) root.addView(homeSourceCard());
+        if (section.equals("update")) root.addView(updateCard());
+        if (section.equals("plugin")) root.addView(pluginCard());
+        if (section.equals("ops")) {
         LinearLayout ops = cardBox();
         TextView opsT = sectionTitle("常用操作"); opsT.setPadding(dp(2), 0, 0, dp(8)); ops.addView(opsT);
         CheckpointState ckState = scanning ? null : loadCheckpointState();
@@ -3169,11 +4302,19 @@ public class MainActivity extends Activity {
         bSrc.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         bSrc.setOnClickListener(v -> showSettings());
         ops.addView(bSrc);
+        int healthN = demoMode ? 0 : healthIssueCount();
+        Button bHealth = btn("🩺 片库体检 · 需要处理"
+                + (healthN > 0 ? " " + healthN + " 项" : " 0 项 ✓"));
+        bHealth.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        bHealth.setOnClickListener(v -> showHealthPage());
+        ops.addView(bHealth);
         Button bDemo = btn("✦ 演示海报墙");
         bDemo.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
         bDemo.setOnClickListener(v -> { demoMode = true; items = demoItems(); curCategory = "全部"; showHome(0); });
         ops.addView(bDemo);
         root.addView(ops);
+        }
+        if (section.equals("library")) {
         View sumCard = summaryCard();
         if (sumCard != null) root.addView(sumCard);
         View nfoCard = nfoBackfillCard();
@@ -3221,6 +4362,8 @@ public class MainActivity extends Activity {
         bgTip.setPadding(dp(2), dp(8), dp(2), 0);
         maint.addView(bgTip);
         root.addView(maint);
+        }
+        if (section.equals("play")) {
         root.addView(playSkipCard());
         root.addView(privacyCard());
         LinearLayout tips = cardBox();
@@ -3231,8 +4374,9 @@ public class MainActivity extends Activity {
         tipsTv.setLineSpacing(dp(5), 1.15f);
         tips.addView(tipsTv);
         root.addView(tips);
+        }
         statusTv = tv("", T_SMALL, SUB); root.addView(statusTv);
-        setContentView(withNav(sv, 3));
+        setContentView(withNav(sv, 4));
         focusFirst(root);
     }
     java.util.Map<String, Integer> categoryCounts() {
@@ -3342,7 +4486,322 @@ public class MainActivity extends Activity {
         if (adapter != null) adapter.notifyDataSetChanged();
         scheduleRefill(120);
     }
+    // ---------- Douban charts (v0.7.26) ----------
+    void ensureChart(int mode, boolean force) {
+        if (!Douban.isChartMode(mode)) return;
+        final int key = chartKey(mode);
+        final int src = chartSource();
+        long at = chartFetchedAt.getOrDefault(key, 0L);
+        boolean fresh = chartEntries.containsKey(key)
+                && System.currentTimeMillis() - at < 6L * 3600_000;
+        if (!force && fresh) return;
+        if (chartLoadingMode == mode) return;
+        chartLoadingMode = mode;
+        final int token = ++chartToken;
+        if (curTab == 0 && homeMode == mode) refresh();
+        pool.execute(() -> {
+            List<List<Douban.Entry>> secs = new ArrayList<>();
+            String err = "";
+            if (src == 1) {
+                String tmdbTok = Tmdb.cleanToken(
+                        prefs.getString("tmdbToken", ""));
+                String proxy = prefs.getString("tmdbProxy", Tmdb.DEFAULT_PROXY);
+                if (tmdbTok.isEmpty()) err = "TMDB 还没填 Token，去设置→首页数据源填";
+                else for (Tmdb.Section sec : Tmdb.sectionsFor(mode)) {
+                    try {
+                        int pages = mode == 2 ? 5 : 2;
+                        List<Douban.Entry> all = new ArrayList<>();
+                        for (int pg = 1; pg <= pages; pg++) {
+                            String body = tmdbFetch(proxy, sec, pg, tmdbTok);
+                            List<Douban.Entry> es = Tmdb.parse(body, sec.label);
+                            for (Douban.Entry e : es) e.rank = all.size() + e.rank;
+                            all.addAll(es);
+                            if (es.size() < 20) break;
+                        }
+                        if (all.isEmpty()) err = sec.label + "返回为空";
+                        else secs.add(all);
+                    } catch (Exception e) {
+                        err = sec.label + "拉取失败：" + tmdbErrText(e);
+                    }
+                }
+            } else for (Douban.Section sec : Douban.sectionsFor(mode)) {
+                try {
+                    String body = httpGetText(Douban.hotUrl(sec));
+                    List<Douban.Entry> es = Douban.parseHot(body, sec.label);
+                    if (es.isEmpty()) err = sec.label + "返回为空";
+                    else secs.add(es);
+                } catch (Exception e) {
+                    err = sec.label + "拉取失败：" + e.getMessage();
+                }
+            }
+            List<Douban.Entry> merged = Douban.merge(secs);
+            if (src != 1) backfillDoubanPosters(merged);
+            final String errF = err;
+            ui.post(() -> {
+                if (token != chartToken) return;
+                chartLoadingMode = -1;
+                if (!merged.isEmpty()) {
+                    chartEntries.put(key, merged);
+                    chartFetchedAt.put(key, System.currentTimeMillis());
+                    chartError.remove(key);
+                    chartFromCache = false;
+                    saveChartCache(key, merged);
+                } else {
+                    // Offline/failure: last cache, clearly labelled.
+                    List<Douban.Entry> cached = loadChartCache(key);
+                    if (!cached.isEmpty()
+                            && !chartEntries.containsKey(key)) {
+                        chartEntries.put(key, cached);
+                        chartFromCache = true;
+                    }
+                    chartError.put(key, errF.isEmpty() ? "榜单拉取失败" : errF);
+                }
+                if (curTab == 0 && homeMode == mode) refresh();
+            });
+        });
+    }
+    void saveChartCache(int mode, List<Douban.Entry> entries) {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Douban.Entry e : entries) {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("id", e.id); o.put("title", e.title);
+                o.put("year", e.year); o.put("poster", e.poster);
+                o.put("type", e.type); o.put("subtitle", e.subtitle);
+                o.put("section", e.section); o.put("rating", e.rating);
+                o.put("rank", e.rank);
+                arr.put(o);
+            }
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("at", System.currentTimeMillis());
+            root.put("items", arr);
+            java.io.File f = new java.io.File(getFilesDir(),
+                    "chart-" + mode + ".json");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(root.toString().getBytes("UTF-8"));
+            fos.close();
+        } catch (Exception ignored) {}
+    }
+    List<Douban.Entry> loadChartCache(int mode) {
+        List<Douban.Entry> out = new ArrayList<>();
+        try {
+            java.io.File f = new java.io.File(getFilesDir(),
+                    "chart-" + mode + ".json");
+            if (!f.exists()) return out;
+            byte[] buf = new byte[(int) Math.min(f.length(), 4_000_000)];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int n = fis.read(buf); fis.close();
+            org.json.JSONObject root = new org.json.JSONObject(
+                    new String(buf, 0, Math.max(0, n), "UTF-8"));
+            chartFetchedAt.put(mode, root.optLong("at", 0));
+            org.json.JSONArray arr = root.optJSONArray("items");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Douban.Entry e = new Douban.Entry();
+                e.id = o.optString("id"); e.title = o.optString("title");
+                e.year = o.optString("year"); e.poster = o.optString("poster");
+                e.type = o.optString("type");
+                e.subtitle = o.optString("subtitle");
+                e.section = o.optString("section");
+                e.rating = o.optDouble("rating", 0);
+                e.rank = o.optInt("rank", i + 1);
+                if (!e.title.isEmpty()) out.add(e);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+    void chartRefresh() {
+        final int key = chartKey(homeMode);
+        List<Douban.Entry> entries = chartEntries.get(key);
+        if (entries == null) {
+            entries = loadChartCache(key);
+            if (!entries.isEmpty()) {
+                chartEntries.put(key, entries);
+                chartFromCache = true;
+            }
+        }
+        shown = new ArrayList<>();
+        chartByUrl.clear();
+        if (entries != null) {
+            for (Douban.Entry e : entries) {
+                if (!curCategory.equals("全部")
+                        && !e.section.equals(curCategory)) continue;
+                if (!curQuery.isEmpty() && !e.title.toLowerCase()
+                        .contains(curQuery.toLowerCase())) continue;
+                Core.Item it = chartSource() == 1 ? Tmdb.toItem(e) : Douban.toItem(e);
+                chartByUrl.put(it.videoUrl, e);
+                shown.add(it);
+            }
+        }
+        if (homeAllHeader != null && homeAllHeader.getTag() instanceof TextView)
+            ((TextView) homeAllHeader.getTag()).setText(shown.size() + " 部");
+        if (homeModeSubTv != null && homeModeSubTv.isAttachedToWindow()) {
+            String note = "";
+            if (chartLoadingMode == homeMode) note = " · 更新中…";
+            else if (chartFromCache || chartError.containsKey(key)) {
+                long at = chartFetchedAt.getOrDefault(key, 0L);
+                note = at > 0 ? " · 上次数据 " + new java.text.SimpleDateFormat(
+                        "MM-dd HH:mm", java.util.Locale.ROOT)
+                        .format(new java.util.Date(at)) : " · 上次数据";
+            }
+            homeModeSubTv.setText(homeModeSubBase + " · " + shown.size()
+                    + " 部" + note);
+        }
+        layoutGridWindow();
+        if (adapter != null) adapter.notifyDataSetChanged();
+        if (emptyTv != null && emptyTv.isAttachedToWindow()) {
+            String msg = null;
+            if (shown.isEmpty()) {
+                if (chartLoadingMode == homeMode)
+                    msg = "正在拉榜单…";
+                else if (!curQuery.isEmpty())
+                    msg = "榜单里没搜到「" + curQuery + "」\n清空搜索看全部。";
+                else msg = (chartError.getOrDefault(key, "榜单没拉到"))
+                        + "\n点这里或顶部 ⟳ 重试；\n片库是本地的，不受影响。";
+            }
+            emptyTv.setText(msg == null ? "" : msg);
+            emptyTv.setVisibility(msg == null ? View.GONE : View.VISIBLE);
+        }
+    }
+    void openChartEntry(Douban.Entry e) {
+        Core.Item local = Douban.matchLocal(e, items);
+        if (local != null) { showDetail(local); return; }
+        // Not in the local library: chart detail page that aggregate-
+        // searches every online source in its 播放资源 section.
+        // (v0.7.30 sent the title to the FIRST source only; when that
+        // source was a 豆瓣 aggregator the detail showed a fake
+        // 豆瓣 line / 详情 episode and nothing playable.)
+        showChartDetail(e, chartSource() == 1);
+    }
+    void showChartDetail(Douban.Entry e, boolean tmdb) {
+        stopVideo();
+        chartDetailOpen = true;
+        onlineState = 0;
+        curTab = 0;
+        Core.Item it = tmdb ? Tmdb.toItem(e) : Douban.toItem(e);
+        it.posterUrl = Douban.hiResPoster(it.posterUrl);
+        StringBuilder meta = new StringBuilder();
+        if (!e.year.isEmpty()) meta.append(e.year);
+        if (!e.section.isEmpty())
+            meta.append(meta.length() > 0 ? " · " : "").append(e.section);
+        if (e.rating > 0) meta.append(meta.length() > 0 ? " · " : "")
+                .append(String.format(java.util.Locale.ROOT, "%.1f", e.rating));
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(BG);
+        page.addView(detailHero(it, e.title, meta.toString(), () -> {
+            chartDetailOpen = false; onlineGen++; showHome(0);
+        }));
+        LinearLayout root = col();
+        page.addView(root);
+        final Online.Site[] firstSite = new Online.Site[1];
+        final Online.Vod[] firstVod = new Online.Vod[1];
+        final TextView[] playText = new TextView[1];
+        View actions = detailActions(
+                Core.playButtonLabel(false, false), -1, () -> {
+            if (firstVod[0] != null) {
+                onlineGen++; chartDetailOpen = false; curTab = 2;
+                onlineSite = firstSite[0];
+                fetchOnlineDetail(firstSite[0], firstVod[0]);
+            } else toast("正在全部源里找「" + e.title + "」，结果在下面");
+        }, it, md5(it.videoUrl), () -> showMoreMenu(e.title,
+                new String[]{"复制片名", "去在线页聚合搜"},
+                new Runnable[]{() -> copyText("title", e.title), () -> {
+                    chartDetailOpen = false; onlineGen++;
+                    pendingSearchTitle = Douban.searchKeyword(e.title);
+                    curTab = 2; showOnline();
+                }}));
+        try {
+            playText[0] = (TextView) ((ViewGroup)
+                    ((ViewGroup) actions).getChildAt(0)).getChildAt(1);
+        } catch (Exception ignored) {}
+        root.addView(actions);
+        if (e.subtitle != null && e.subtitle.length() > 30)
+            addPlotFold(root, e.subtitle, 10);
+        root.addView(resourceHeader("本地没有 · 全部源聚合搜"));
+        TextView status = tv("正在准备…", T_SMALL, SUB);
+        status.setPadding(dp(4), dp(2), dp(4), dp(6));
+        root.addView(status);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        root.addView(results);
+        LinearLayout emptyBox = new LinearLayout(this);
+        emptyBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(emptyBox);
+        page.addView(new View(this),
+                new LinearLayout.LayoutParams(-1, dp(36)));
+        setContentView(withNav(onlineScroll(page), 0));
+        List<Online.Site> singles = Online.parseSinglePy(
+                prefs.getString("online_single_py", "[]"));
+        Runnable startSearch = () -> startChartAgg(e, singles, status,
+                results, emptyBox, firstSite, firstVod, playText, false);
+        boolean anySite = !singles.isEmpty();
+        for (Online.Site s2 : onlineSites) if (s2.supported()) anySite = true;
+        if (anySite) startSearch.run();
+        else if (!savedConfigs().isEmpty()) {
+            status.setText("正在加载在线配置，加载完自动搜「"
+                    + Douban.searchKeyword(e.title) + "」…");
+            autoLoadFirstValidConfig(status, startSearch, () -> {
+                status.setText("在线配置没加载出来，全部源都没法搜");
+                chartAggEmpty(e, emptyBox);
+            });
+        } else {
+            status.setText("还没加在线配置，没法搜播放资源");
+            chartAggEmpty(e, emptyBox);
+        }
+    }
+    void chartAggEmpty(Douban.Entry e, LinearLayout emptyBox) {
+        emptyBox.removeAllViews();
+        Button go = btnPrimary("去在线页聚合搜「"
+                + Douban.searchKeyword(e.title) + "」");
+        go.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        go.setOnClickListener(v -> {
+            chartDetailOpen = false; onlineGen++;
+            pendingSearchTitle = Douban.searchKeyword(e.title);
+            curTab = 2; showOnline();
+        });
+        emptyBox.addView(go);
+    }
+    void startChartAgg(Douban.Entry e, List<Online.Site> singles,
+                       TextView status, LinearLayout results,
+                       LinearLayout emptyBox, Online.Site[] firstSite,
+                       Online.Vod[] firstVod, TextView[] playText,
+                       boolean fallbackTried) {
+        String keyword = fallbackTried ? e.title
+                : Douban.searchKeyword(e.title);
+        runAggregateSearch(keyword, singles, status, results, new AggCb() {
+            public void first(Online.Site s, Online.Vod v) {
+                ui.post(() -> {
+                    if (!chartDetailOpen) return;
+                    firstSite[0] = s; firstVod[0] = v;
+                    if (playText[0] != null)
+                        playText[0].setText(Core.playButtonLabel(false, true));
+                });
+            }
+            public void done(int total) {
+                if (!chartDetailOpen) return;
+                if (total == 0 && !fallbackTried
+                        && !keyword.equals(e.title)) {
+                    status.setText("「" + keyword + "」没搜到，"
+                            + "换原名「" + e.title + "」再搜一遍…");
+                    startChartAgg(e, singles, status, results, emptyBox,
+                            firstSite, firstVod, playText, true);
+                } else if (total == 0) {
+                    status.setText("全部源都没搜到能用的「" + e.title + "」");
+                    chartAggEmpty(e, emptyBox);
+                }
+            }
+        });
+    }
     void refresh() {
+        if (curTab == 0 && Douban.isChartMode(homeMode)
+                && !curCategory.equals("收藏")) {
+            chartRefresh();
+            ensureChart(homeMode, false);
+            return;
+        }
         shown = new ArrayList<>();
         java.util.Set<String> disabled = disabledSrcIds();
         int visibleTotal = 0;
@@ -3371,6 +4830,14 @@ public class MainActivity extends Activity {
             Collections.sort(shown, (a, b) -> Long.compare(b.modified, a.modified));
         }
         shown = collapse(shown, false);
+        // v0.7.26: 热播/Top250/榜单 are Douban charts (chartRefresh);
+        // local 继续观看/最近添加 rows live on the 片库 page.
+        // v0.7.22: header/subtitle counts follow the actual shown
+        // list (热播 used to hardcode 0 above a full poster wall).
+        if (homeAllHeader != null && homeAllHeader.getTag() instanceof TextView)
+            ((TextView) homeAllHeader.getTag()).setText(shown.size() + " 部");
+        if (homeModeSubTv != null && homeModeSubTv.isAttachedToWindow())
+            homeModeSubTv.setText(homeModeSubBase + " · " + shown.size() + " 部");
         if (countTv != null) {
             java.util.Set<String> cats = new java.util.HashSet<>();
             int newCount = 0;
@@ -3388,7 +4855,7 @@ public class MainActivity extends Activity {
             String msg = null;
             if (shown.isEmpty() && !scanning) {
                 if (items.isEmpty())
-                    msg = "还没有入库的影片\n点下面「片源」填好 WebDAV 地址和密码，再点扫描；\n也可以先去「设置」看演示海报墙。";
+                    msg = "还没有入库的影片\n点顶部工具行「▦ 片源」填好 WebDAV 地址和密码，再点扫描；\n也可以先去「设置」看演示海报墙。";
                 else if (!curQuery.isEmpty())
                     msg = "没搜到「" + curQuery + "」\n换个片名试试，或清空搜索看全部。";
                 else if (curCategory.equals("收藏"))
@@ -3640,7 +5107,7 @@ public class MainActivity extends Activity {
             saveSources(collectSources(list, fields, checks));
             demoMode = false; showHome(0); startScan();
         });
-        setContentView(withNav(page, 2));
+        setContentView(withNav(page, 1));
         focusFirst(page);
     }
     List<Source> collectSources(List<Source> list, List<EditText[]> fields,
@@ -3899,7 +5366,10 @@ public class MainActivity extends Activity {
     // Auth for an item = its own source's credentials (by id, then name,
     // then first source, then the legacy single setting).
     String authFor(Core.Item it) {
-        if (it.srcId != null && it.srcId.startsWith("online")) return null;
+        if (it.srcId != null && (it.srcId.startsWith("online")
+                || it.srcId.startsWith("chart"))) return null;
+        if (it.videoUrl != null && (it.videoUrl.startsWith("douban://")
+                || it.videoUrl.startsWith("tmdb://"))) return null;
         List<Source> list = loadSources();
         for (Source s : list) if (!it.srcId.isEmpty() && s.id.equals(it.srcId)) return authOf(s);
         for (Source s : list) if (!it.srcName.isEmpty() && s.name.equals(it.srcName)) return authOf(s);
@@ -5532,6 +7002,10 @@ public class MainActivity extends Activity {
             posterViews.remove(iv);
             setPosterBitmap(iv, plainFace ? plainDisc() : placeholder(it.title, 2),
                     aspectWidth, false);
+            if (it.srcId != null && it.srcId.startsWith("chart")) {
+                iv.setClickable(true);
+                iv.setOnClickListener(v -> ensureChart(homeMode, true));
+            }
             return;
         }
         PosterReq req = new PosterReq(it, maxW, plainFace, key);
@@ -5675,7 +7149,10 @@ public class MainActivity extends Activity {
                 if (b != null) return b;
             }
         } catch (Exception ignored) {}
-        boolean online = it.srcId != null && it.srcId.startsWith("online");
+        boolean online = it.srcId != null && (it.srcId.startsWith("online")
+                || it.srcId.startsWith("chart"))
+                || (it.posterReferer != null && !it.posterReferer.isEmpty()
+                    && it.posterUrl.startsWith("http"));
         for (int attempt = 0; attempt < 2; attempt++) {
             int code = -1;
             try {
@@ -5980,16 +7457,21 @@ public class MainActivity extends Activity {
                            Runnable back) {
         FrameLayout hero = new FrameLayout(this);
         hero.setBackground(gradBg3(BANNER1, BANNER2, BANNER3, 0));
-        hero.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(isTv() ? 360 : 330)));
+        int heroH = isTv() ? 420 : Math.max(dp(430),
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.56f));
+        hero.setLayoutParams(new LinearLayout.LayoutParams(-1, heroH));
         detailHeroBg = null; detailHeroCard = null; detailHeroPosterCard = false;
         // v0.7.9: local artwork priority — backdrop/fanart heads the
         // detail page sharp; poster sharp is the fallback. Toggle off
         // = online/poster first, local still used when nothing else.
         boolean localFirst = prefs.getBoolean("localArtFirst", true);
-        String heroUrl = posterItem == null ? "" : Core.heroArtUrl(localFirst,
+        String rawHeroUrl = posterItem == null ? "" : Core.heroArtUrl(localFirst,
                 posterItem.backdropUrl, posterItem.posterUrl);
-        detailHeroBackdrop = posterItem != null && !heroUrl.isEmpty()
-                && heroUrl.equals(posterItem.backdropUrl);
+        detailHeroBackdrop = posterItem != null && !rawHeroUrl.isEmpty()
+                && rawHeroUrl.equals(posterItem.backdropUrl);
+        // Chart/online posters are small CDN renditions; upgrade the
+        // size token so the hero is sharp, not a blurred upscale.
+        String heroUrl = Douban.hiResPoster(rawHeroUrl);
         Core.Item heroItem = posterItem == null ? null : copyItem(posterItem);
         if (heroItem != null) heroItem.posterUrl = heroUrl;
         boolean hasPic = posterItem != null && (posterItem.demo
@@ -6004,9 +7486,8 @@ public class MainActivity extends Activity {
             detailHeroBg = bg;
             // Backdrop is wide: crop-fill. Poster is 2:3: fit whole
             // height centred, never crop faces (user: 海报清晰显示).
-            bg.setScaleType(detailHeroBackdrop
-                    ? ImageView.ScaleType.CENTER_CROP
-                    : ImageView.ScaleType.FIT_CENTER);
+            // v0.7.28 reference: full-bleed poster fills the hero.
+            bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
             if (detailHeroBackdrop)
                 bg.setColorFilter(0xFFC2C2C2, android.graphics.PorterDuff.Mode.MULTIPLY);
             hero.addView(bg, new FrameLayout.LayoutParams(-1, -1));
@@ -6037,7 +7518,7 @@ public class MainActivity extends Activity {
                     }, d);
             }
         }
-        boolean wantPosterCard = detailHeroBackdrop && posterItem != null
+        boolean wantPosterCard = false && detailHeroBackdrop && posterItem != null
                 && (posterItem.demo || (posterItem.posterUrl != null
                         && !posterItem.posterUrl.isEmpty()));
         if (heroCached == null || wantPosterCard) {
@@ -6071,15 +7552,15 @@ public class MainActivity extends Activity {
         fade.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x00000000, BG}));
-        FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(-1, dp(190),
+        FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(-1, dp(280),
                 Gravity.BOTTOM);
         hero.addView(fade, fadeLp);
-        Button bBack = btn("‹");
-        bBack.setTextSize(24);
+        Button bBack = btn("✕");
+        bBack.setTextSize(19);
         bBack.setBackground(stateBg(0x66000000, 0x99000000, R_PILL));
         bBack.setTextColor(Color.WHITE);
         bBack.setPadding(0, 0, 0, dp(3));
-        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(46), dp(46),
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(52), dp(52),
                 Gravity.TOP | Gravity.START);
         backLp.setMargins(dp(14), dp(14), 0, 0);
         bBack.setLayoutParams(backLp);
@@ -6095,7 +7576,7 @@ public class MainActivity extends Activity {
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
             logo.setVisibility(View.GONE);
             LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
-                    dp(190), dp(56));
+                    dp(250), dp(78));
             logoLp.gravity = Gravity.CENTER_HORIZONTAL;
             logoLp.bottomMargin = dp(4);
             texts.addView(logo, logoLp);
@@ -6222,11 +7703,11 @@ public class MainActivity extends Activity {
         playBtn.setOnFocusChangeListener((v, f) -> playBtn.setBackground(
                 f ? focusBg(0xFF232B36, R_PILL)
                   : strokeBg(0xFF232B36, CARD_LINE, R_PILL)));
-        row.addView(playBtn, new LinearLayout.LayoutParams(0, dp(52), 1.35f));
+        row.addView(playBtn, new LinearLayout.LayoutParams(0, dp(58), 1.2f));
         LinearLayout cap = new LinearLayout(this);
         cap.setOrientation(LinearLayout.HORIZONTAL);
         cap.setBackground(strokeBg(0xFF232B36, CARD_LINE, R_PILL));
-        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, dp(52), 0.95f);
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, dp(58), 1.0f);
         capLp.setMargins(dp(10), 0, 0, 0);
         TextView fav = tv(isFav(favItem) ? "★" : "☆", 20,
                 isFav(favItem) ? STAR : TXT);
@@ -6264,12 +7745,16 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_HORIZONTAL);
         row.setPadding(0, dp(8), 0, dp(2));
         if (has) {
-            TextView b = tv("★ " + score.trim(), T_SMALL, Color.WHITE);
+            // Reference rating capsules: coloured source tag + number.
+            // Only the real score we have is shown, never invented.
+            TextView tag = tv("评分", T_CAPTION, Color.WHITE);
+            tag.getPaint().setFakeBoldText(true);
+            tag.setBackground(roundBg(0xFF0E7C86, 5));
+            tag.setPadding(dp(7), dp(3), dp(7), dp(3));
+            row.addView(tag);
+            TextView b = tv(score.trim(), 16, Color.WHITE);
             b.getPaint().setFakeBoldText(true);
-            b.setBackground(roundBg(0xFF0E7C86, 6));
-            b.setPadding(dp(8), dp(3), dp(8), dp(3));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.setMargins(0, 0, dp(8), 0); b.setLayoutParams(lp);
+            b.setPadding(dp(7), 0, dp(12), 0);
             row.addView(b);
         }
         if (extra != null && !extra.isEmpty()) {
@@ -6378,11 +7863,25 @@ public class MainActivity extends Activity {
 
     void showDetail(Core.Item it) { showDetail(it, -1, -1); }
     void showDetail(Core.Item it, int seasonSel, int rangeSel) {
+        // A chart item is not a playable file: route it to the chart
+        // detail (local match or aggregate search), never a fake
+        // 豆瓣/TMDB line with a 详情 episode.
+        if (Douban.isChartItem(it)) {
+            Douban.Entry e = new Douban.Entry();
+            e.title = it.title; e.year = it.year; e.poster = it.posterUrl;
+            e.subtitle = it.plot; e.section = it.category;
+            try { e.rating = Double.parseDouble(it.rating); }
+            catch (Exception ignored) {}
+            showChartDetail(e, "chart-tmdb".equals(it.srcId));
+            return;
+        }
+        chartDetailOpen = false;
         stopVideo();
         homeFocusUrl = it.videoUrl;
         List<Core.Item> grp = groupOf(it);
         boolean series = isSeriesGroup(grp);
-        Core.Item playTarget = series ? seriesPlayTarget(grp) : it;
+        Core.Item playTarget = series ? seriesPlayTarget(grp)
+                : preferredVersion(grp, it);
         long pos = safeLong("pos_" + md5(playTarget.videoUrl), 0);
         long dur = safeLong("dur_" + md5(playTarget.videoUrl), 0);
         boolean watched = isWatched(playTarget);
@@ -6404,8 +7903,10 @@ public class MainActivity extends Activity {
             int[] e = Core.episodeOfAny(x);
             if (!multiSeason || (e != null && e[0] == selSeason)) eps.add(x);
         }
-        String suffix = series ? "共 " + epsAll.size() + " 集"
-                : (grp.size() > 1 ? grp.size() + " 个线路" : "");
+        String quality = Core.qualityLabel(playTarget.fileName);
+        String suffix = (quality.isEmpty() ? "" : quality + " · ")
+                + (series ? "共 " + epsAll.size() + " 集"
+                : (grp.size() > 1 ? grp.size() + " 个版本" : ""));
         String baseMeta = metaText(it);
         String meta = baseMeta + (suffix.isEmpty() ? ""
                 : (baseMeta.isEmpty() ? "" : " · ") + suffix);
@@ -6424,13 +7925,8 @@ public class MainActivity extends Activity {
         boolean iso = Core.isIso(playTarget.fileName);
         int pct = Core.progressPercent(pos, dur);
         boolean continuing = pos > 5000 && !it.demo && !watched && !iso;
-        String playLabel;
-        if (iso) playLabel = "用其他播放器打开";
-        else if (continuing)
-            playLabel = "▶ 继续播放" + (series ? " " + epLabel(playTarget, multiSeason) : "")
-                    + (pct >= 0 ? " " + pct + "%" : " " + fmtTime(pos));
-        else playLabel = "▶ 立即播放"
-                + (series ? " · " + epLabel(playTarget, multiSeason) : "");
+        String playLabel = iso ? "用其他播放器打开"
+                : Core.playButtonLabel(continuing, true);
         int fillPct = continuing ? (pct >= 0 ? pct : 8) : -1;
         boolean anyRecord = false;
         for (Core.Item x : grp) if (hasWatchRecord(x)) { anyRecord = true; break; }
@@ -6575,28 +8071,43 @@ public class MainActivity extends Activity {
                 }
             }
         } else if (grp.size() > 1) {
+            // Multi-version (v0.7.17): best first, pick = remembered.
             List<Core.Item> lines = new ArrayList<>(grp);
             Collections.sort(lines, (a, b) -> {
-                if (betterFile(a, b)) return -1;
-                if (betterFile(b, a)) return 1;
+                long sa = Core.versionScore(a.fileName, a.size);
+                long sb = Core.versionScore(b.fileName, b.size);
+                if (sa != sb) return sa > sb ? -1 : 1;
                 return a.fileName.compareToIgnoreCase(b.fileName);
             });
+            root.addView(sectionTitle("版本选择 · 选过的会记住"));
             List<Button> caps = new ArrayList<>();
             for (Core.Item x : lines) {
-                boolean cur = x.videoUrl.equals(it.videoUrl);
-                Button cap = capsule((x.srcName.isEmpty() ? "片源" : x.srcName)
+                boolean cur = x.videoUrl.equals(playTarget.videoUrl);
+                String q = Core.qualityLabel(x.fileName);
+                Button cap = capsule((q.isEmpty() ? "普通版" : q)
                         + " · " + Core.ext(x.fileName).toUpperCase(java.util.Locale.ROOT),
                         cur);
-                cap.setOnClickListener(v -> { if (!cur) showDetail(x); });
+                cap.setOnClickListener(v -> {
+                    rememberVersion(x);
+                    toast("已记住这个版本，下次默认播它");
+                    showDetail(x);
+                });
                 caps.add(cap);
             }
             root.addView(capsuleRow(caps));
             for (Core.Item x : lines) {
-                boolean cur = x.videoUrl.equals(it.videoUrl);
+                boolean cur = x.videoUrl.equals(playTarget.videoUrl);
+                String q = Core.qualityLabel(x.fileName);
                 root.addView(epRowCard(x.fileName,
-                        (x.srcName.isEmpty() ? "片源" : x.srcName)
-                                + (x.size > 0 ? " · " + fmtSize(x.size) : ""),
-                        cur, () -> { if (!cur) showDetail(x); }));
+                        (q.isEmpty() ? "普通版" : q)
+                                + " · " + (x.srcName.isEmpty() ? "片源" : x.srcName)
+                                + (x.size > 0 ? " · " + fmtSize(x.size) : "")
+                                + (cur ? " · 当前版本" : ""),
+                        cur, () -> {
+                            rememberVersion(x);
+                            toast("已记住这个版本，下次默认播它");
+                            showDetail(x);
+                        }));
             }
         } else {
             root.addView(epRowCard(fn0,
@@ -6911,6 +8422,7 @@ public class MainActivity extends Activity {
         }
     }
     void setControlsVisible(boolean show) {
+        if (show && controlsLocked) return; // lock button unlocks first
         long now = System.currentTimeMillis();
         if (show) ctrl.show(now, canAutoHideControls());
         else ctrl.hide(canAutoHideControls());
@@ -6942,8 +8454,19 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         if (dur < 0) dur = 0;
         if (!seeking) seekBar.setProgress(dur > 0 ? (int) (cur * 1000 / dur) : 0);
-        timeTv.setText(fmtTime(cur));
-        if (durTimeTv != null) durTimeTv.setText(fmtTime(dur));
+        timeTv.setText(Core.clockLabel(cur));
+        if (durTimeTv != null) durTimeTv.setText(Core.clockLabel(dur));
+        try {
+            if (player != null && playerReady && dur > 0) {
+                int bufPct = bufferPct;
+                seekBar.setSecondaryProgress(Math.max(0, Math.min(1000, bufPct * 10)));
+                if (cacheTv != null) {
+                    long ahead = Math.max(0, dur * bufPct / 100 - cur);
+                    cacheTv.setText(ahead > 1000
+                            ? "已缓存 " + Core.clockLabel(ahead) : "");
+                }
+            }
+        } catch (Exception ignored) {}
     }
     void updatePlayUi() {
         boolean playingNow = false;
@@ -7169,9 +8692,109 @@ public class MainActivity extends Activity {
                 int level = bi == null ? -1 : bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = bi == null ? -1 : bi.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
                 battTv.setText(level >= 0 && scale > 0
-                        ? "电量 " + (level * 100 / scale) + "%" : "电量 --%");
-            } catch (Exception ignored) { battTv.setText("电量 --%"); }
+                        ? (level * 100 / scale) + "%" : "--%");
+            } catch (Exception ignored) { battTv.setText("--%"); }
         }
+    }
+    /** v0.7.24: enter player never muted by default; restore last
+     *  non-zero volume saved across sessions. */
+    void restoreVolume() {
+        if (audioMgr == null)
+            audioMgr = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (audioMgr == null) return;
+        try {
+            int max = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int cur = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int want = Core.restoredVolume(cur,
+                    prefs.getInt("lastVol", 0), max);
+            if (want != cur)
+                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, want, 0);
+            if (want > 0) { prevVol = want;
+                prefs.edit().putInt("lastVol", want).apply(); }
+        } catch (Exception ignored) {}
+    }
+    void rememberVolume() {
+        if (audioMgr == null) return;
+        try {
+            int cur = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+            if (cur > 0) { prevVol = cur;
+                prefs.edit().putInt("lastVol", cur).apply(); }
+        } catch (Exception ignored) {}
+    }
+    String decoderNameFor(String mime) {
+        if (mime == null || mime.isEmpty()) return "";
+        try {
+            MediaCodecList list = new MediaCodecList(
+                    MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                for (String t : info.getSupportedTypes())
+                    if (t.equalsIgnoreCase(mime)) return info.getName();
+            }
+        } catch (Throwable ignored) {}
+        return "无可用解码器";
+    }
+    /** Collect track diag + prefer plainer tracks (avc/AAC, <=1080)
+     *  when the stream offers a choice. */
+    String collectDiag(MediaPlayer mp) {
+        String vCodec = "", aCodec = "", vMime = "";
+        int vw = 0, vh = 0;
+        try {
+            MediaPlayer.TrackInfo[] tracks = mp.getTrackInfo();
+            int bestV = -1, bestVS = Integer.MIN_VALUE;
+            int bestA = -1, bestAS = Integer.MIN_VALUE, vCount = 0, aCount = 0;
+            for (int i = 0; i < tracks.length; i++) {
+                MediaFormat f = tracks[i].getFormat();
+                String mime = f == null ? "" : f.getString(MediaFormat.KEY_MIME);
+                int w = 0, h = 0, prof = -1, ct = -1;
+                try { w = f.getInteger(MediaFormat.KEY_WIDTH); } catch (Exception ignored) {}
+                try { h = f.getInteger(MediaFormat.KEY_HEIGHT); } catch (Exception ignored) {}
+                try { prof = f.getInteger(MediaFormat.KEY_PROFILE); } catch (Exception ignored) {}
+                try { ct = f.getInteger(MediaFormat.KEY_COLOR_TRANSFER); } catch (Exception ignored) {}
+                if (tracks[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_VIDEO) {
+                    vCount++;
+                    int sc = Core.trackScore(mime, w, h);
+                    if (sc > bestVS) { bestVS = sc; bestV = i;
+                        vMime = mime == null ? "" : mime;
+                        vCodec = Core.codecLabel(mime, prof, ct);
+                        vw = w; vh = h; }
+                } else if (tracks[i].getTrackType() == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    aCount++;
+                    int sc = Core.trackScore(mime, 0, 0);
+                    if (sc > bestAS) { bestAS = sc; bestA = i;
+                        aCodec = Core.codecLabel(mime, prof, ct); }
+                }
+            }
+            if (vCount > 1 && bestV >= 0)
+                try { mp.selectTrack(bestV); } catch (Exception ignored) {}
+            if (aCount > 1 && bestA >= 0)
+                try { mp.selectTrack(bestA); } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
+        if (vw <= 0) { try { vw = mp.getVideoWidth(); vh = mp.getVideoHeight(); }
+            catch (Exception ignored) {} }
+        int sw = surfaceView == null ? 0 : surfaceView.getWidth();
+        int sh = surfaceView == null ? 0 : surfaceView.getHeight();
+        lastDiag = Core.diagLine(vCodec, vw, vh, decoderNameFor(vMime),
+                aCodec, sw, sh, firstFrameSeen);
+        String res = Core.resolutionBadge(vw, vh);
+        String ext2 = playing == null ? ""
+                : Core.ext(playing.fileName).toUpperCase(java.util.Locale.ROOT);
+        lastCodecBadge = (res.isEmpty() ? "" : res + "  ")
+                + (vCodec.isEmpty() ? "" : vCodec + "  ") + ext2;
+        if (codecTv != null) {
+            codecTv.setText(lastCodecBadge.trim());
+            codecTv.setVisibility(lastCodecBadge.trim().isEmpty()
+                    ? View.GONE : View.VISIBLE);
+        }
+        updateDiagTv();
+        return lastDiag;
+    }
+    void updateDiagTv() {
+        if (diagTv == null) return;
+        boolean on = prefs.getBoolean("playDiagOn", false);
+        diagTv.setText(lastDiag);
+        diagTv.setVisibility(on && !lastDiag.isEmpty()
+                ? View.VISIBLE : View.GONE);
     }
     void syncVolume() {
         if (audioMgr == null) return;
@@ -7213,6 +8836,13 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 -2, -2, Gravity.BOTTOM | Gravity.START);
         lp.setMargins(dp(20), 0, dp(20), dp(120));
+        return lp;
+    }
+    // Error card: centred, clear of disc/controls, buttons tappable.
+    FrameLayout.LayoutParams errorLayoutParams() {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.CENTER);
+        lp.setMargins(dp(24), dp(24), dp(24), dp(24));
         return lp;
     }
     int discSizePx() {
@@ -7272,7 +8902,7 @@ public class MainActivity extends Activity {
         if (discCol == null || discWrap == null) return;
         // Disc only while waiting for first playback; once started it
         // never comes back (pause/buffering show controls/small spinner).
-        boolean playingNow = playbackStarted;
+        boolean playingNow = playbackStarted || playErrorShown;
         boolean portrait = getResources().getConfiguration().orientation
                 == Configuration.ORIENTATION_PORTRAIT;
         if (portrait != discPortrait) {
@@ -7486,6 +9116,7 @@ public class MainActivity extends Activity {
     // tried once from here). Auto-switch and online-direct entries go
     // through showPlayerKeep so the tried set survives the switch.
     void showPlayer(Core.Item it, long resumeMs) {
+        downgradeTried = false; pendingDowngrade = false;
         autoTried.clear();
         autoChainActive = false;
         if (it != null && it.videoUrl != null) autoTried.add(it.videoUrl);
@@ -7544,7 +9175,7 @@ public class MainActivity extends Activity {
         root.setFocusable(false);
         ctrl.reset();
         surfaceView = new TextureView(this);
-        surfaceView.setOpaque(false);
+        surfaceView.setOpaque(true); // non-opaque TextureView can stay black
         root.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         TextView hint = tv("", 15, Color.WHITE); playerHint = hint;
         hint.setGravity(Gravity.CENTER);
@@ -7707,10 +9338,13 @@ public class MainActivity extends Activity {
         status.addView(clockTv);
         View spacer1 = new View(this);
         status.addView(spacer1, new LinearLayout.LayoutParams(0, 1, 1));
+        cacheTv = tv("", T_CAPTION, PLAYER_SUB);
+        cacheTv.setPadding(0, 0, dp(12), 0);
+        status.addView(cacheTv);
         netTv = tv("↓ 0 KB/s", T_CAPTION, PLAYER_SUB);
         netTv.setPadding(0, 0, dp(12), 0);
         status.addView(netTv);
-        battTv = tv("电量 --%", T_CAPTION, PLAYER_SUB);
+        battTv = tv("--%", T_CAPTION, PLAYER_SUB);
         status.addView(battTv);
         topBox.addView(status);
         lastRxBytes = -1; lastStatusAt = 0;
@@ -7732,7 +9366,7 @@ public class MainActivity extends Activity {
                 + (ext.isEmpty() ? "" : " · " + ext)
                 + (it.size > 0 ? "  [" + fmtSize(it.size) + "]" : "");
         TextView subTv = tv(sub, T_CAPTION, PLAYER_SUB);
-        subTv.setMaxLines(1);
+        subTv.setSingleLine(true); subTv.setMaxLines(1);
         subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleCol.addView(subTv);
         titleCol.setPadding(dp(6), 0, dp(6), 0);
@@ -7763,11 +9397,12 @@ public class MainActivity extends Activity {
         LinearLayout prow = new LinearLayout(this);
         prow.setOrientation(LinearLayout.HORIZONTAL);
         prow.setGravity(Gravity.CENTER_VERTICAL);
-        timeTv = tv("0:00:00", T_SMALL, Color.WHITE);
+        timeTv = tv("00:00", T_SMALL, Color.WHITE);
         prow.addView(timeTv);
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
-        seekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACC));
+        seekBar.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        seekBar.setSecondaryProgressTintList(android.content.res.ColorStateList.valueOf(0x88FFFFFF));
         seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
         seekBar.setProgressBackgroundTintList(
                 android.content.res.ColorStateList.valueOf(0x55FFFFFF));
@@ -7775,7 +9410,7 @@ public class MainActivity extends Activity {
         seekBar.setPadding(dp(8), 0, dp(8), 0);
         seekBar.setMinimumHeight(0);
         prow.addView(seekBar, new LinearLayout.LayoutParams(0, dp(28), 1));
-        durTimeTv = tv("0:00:00", T_SMALL, Color.WHITE);
+        durTimeTv = tv("00:00", T_SMALL, Color.WHITE);
         prow.addView(durTimeTv);
         bottom.addView(prow);
         // controls row (horizontally scrollable so portrait doesn't overflow)
@@ -7822,8 +9457,37 @@ public class MainActivity extends Activity {
         tipTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tipTv.setPadding(0, dp(2), 0, 0);
         bottom.addView(tipTv);
+        codecTv = tv("", T_CAPTION, Color.WHITE);
+        codecTv.getPaint().setFakeBoldText(true);
+        codecTv.setVisibility(View.GONE);
+        codecTv.setShadowLayer(dp(4), 0, dp(1), 0xCC000000);
+        FrameLayout.LayoutParams codecLp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.BOTTOM | Gravity.START);
+        codecLp.setMargins(dp(16), 0, dp(16), dp(118));
+        ctl.addView(codecTv, codecLp);
         ctl.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         root.addView(ctl, new FrameLayout.LayoutParams(-1, -1));
+        controlsLocked = false;
+        lockBtn = iconBtn("🔓");
+        lockBtn.setTextSize(18);
+        lockBtn.setContentDescription("锁定控制层");
+        FrameLayout.LayoutParams lockLp = new FrameLayout.LayoutParams(
+                dp(48), dp(48), Gravity.START | Gravity.CENTER_VERTICAL);
+        lockLp.setMargins(dp(10), 0, 0, 0);
+        root.addView(lockBtn, lockLp);
+        lockBtn.setOnClickListener(v -> {
+            controlsLocked = !controlsLocked;
+            lockBtn.setText(controlsLocked ? "🔒" : "🔓");
+            if (controlsLocked) {
+                if (panelView != null) panelView.setVisibility(View.GONE);
+                setControlsVisible(false);
+                hint.setText("已锁定，点锁解锁");
+            } else {
+                setControlsVisible(true);
+                hint.setText("已解锁");
+            }
+            showHint(hint);
+        });
         subtitleTv = tv("", 16, Color.WHITE);
         subtitleTv.setGravity(Gravity.CENTER);
         subtitleTv.setMaxLines(2);
@@ -7831,6 +9495,15 @@ public class MainActivity extends Activity {
         subtitleTv.setPadding(dp(12), dp(6), dp(12), dp(6));
         subtitleTv.setVisibility(View.GONE);
         root.addView(subtitleTv);
+        diagTv = tv("", T_TIP, 0xFF9FD8FF);
+        diagTv.setBackground(roundBg(0x99000000, 8));
+        diagTv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        diagTv.setVisibility(View.GONE);
+        FrameLayout.LayoutParams diagLp = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.TOP | Gravity.START);
+        diagLp.setMargins(dp(16), dp(96), dp(16), 0);
+        root.addView(diagTv, diagLp);
+        updateDiagTv();
 
         // side panel for 选集 / 线路 / 更多
         panelView = new ScrollView(this);
@@ -7848,6 +9521,7 @@ public class MainActivity extends Activity {
         root.addView(panelView, panelLp);
 
         audioMgr = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        restoreVolume();
         nextBtn.setOnClickListener(v -> {
             Core.Item nx = nextItem(it);
             if (nx == null) { hint.setText("没有下一集了"); showHint(hint); return; }
@@ -7860,9 +9534,13 @@ public class MainActivity extends Activity {
             if (cur > 0) {
                 prevVol = cur;
                 audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
-            } else if (prevVol > 0) {
-                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0);
+            } else {
+                int want = Core.restoredVolume(0, prevVol > 0 ? prevVol
+                        : prefs.getInt("lastVol", 0),
+                        audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, want, 0);
             }
+            rememberVolume();
             syncVolume();
             setControlsVisible(true);
         });
@@ -7874,6 +9552,7 @@ public class MainActivity extends Activity {
                             Math.round(progress * max / 100f), 0);
                     if (volPctTv != null) volPctTv.setText(progress + "%");
                     if (volBtn != null) volBtn.setText(progress == 0 ? "静音" : "音量");
+                    rememberVolume();
                 }
             }
             public void onStartTrackingTouch(SeekBar sb) {
@@ -7971,6 +9650,16 @@ public class MainActivity extends Activity {
                 hint.setText(skipTempOff ? "本次已关片头片尾跳过" : "本次已开片头片尾跳过");
                 showHint(hint);
                 setControlsVisible(true);
+            });
+            labels.add("播放诊断行：" + (prefs.getBoolean("playDiagOn", false)
+                    ? "开" : "关") + "（编码/分辨率/解码器）");
+            actions.add(() -> {
+                boolean on = !prefs.getBoolean("playDiagOn", false);
+                prefs.edit().putBoolean("playDiagOn", on).apply();
+                if (player != null && playerReady) collectDiag(player);
+                updateDiagTv();
+                hint.setText(on ? "诊断行已开" : "诊断行已关");
+                showHint(hint); setControlsVisible(true);
             });
             labels.add("用其他播放器打开");
             actions.add(() -> openExternal(it, safePos()));
@@ -8079,6 +9768,8 @@ public class MainActivity extends Activity {
 
         surfaceView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                if (w <= 0 || h <= 0) { postFit();
+                    ui.postDelayed(() -> postFit(), "fitsettle", 300); }
                 if (player != null) { // surface recreated: reattach once, keep progress
                     try {
                         // Attach the new surface BEFORE releasing the old
@@ -8115,7 +9806,16 @@ public class MainActivity extends Activity {
                 if (playSurface != null) { playSurface.release(); playSurface = null; }
                 return true;
             }
-            public void onSurfaceTextureUpdated(SurfaceTexture st) {}
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {
+                // Real frames are landing (some devices never fire
+                // MEDIA_INFO_VIDEO_RENDERING_START): disc goes now.
+                if (playerReady && !firstFrameSeen) {
+                    firstFrameSeen = true;
+                    playbackStarted = true;
+                    ui.removeCallbacksAndMessages("blackWatch");
+                    syncDisc();
+                }
+            }
         });
 
         // Gesture map (direction decides, so they don't fight each other):
@@ -8197,6 +9897,7 @@ public class MainActivity extends Activity {
                         int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                         int nv = Math.max(0, Math.min(max, cur + (dy > 0 ? 1 : -1)));
                         am.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0);
+                        rememberVolume();
                         hint.setText("音量 " + nv + "/" + max);
                     }
                     showHint(hint);
@@ -8402,6 +10103,93 @@ public class MainActivity extends Activity {
         clearCrumbs();
         toast(wasChain ? msg + "；没有其他线路了，这集播不了，换个源试" : msg);
     }
+    /** v0.7.24: progress running + no first frame = black screen.
+     *  Stage1 recover surface, stage2 HLS downgrade / auto-switch,
+     *  else error card with diag (never silent black). */
+    void armBlackWatchdog(Core.Item it, int gen, TextView hint, TextView errTv) {
+        ui.removeCallbacksAndMessages("blackWatch");
+        ui.postDelayed(() -> blackCheck(it, gen, hint, errTv),
+                "blackWatch", 6000);
+    }
+    void blackCheck(Core.Item it, int gen, TextView hint, TextView errTv) {
+        if (gen != playGen || !inPlayer || player == null || !playerReady
+                || firstFrameSeen) return;
+        long pos = safePos();
+        boolean playingNow = false;
+        try { playingNow = player.isPlaying(); } catch (Exception ignored) {}
+        int verdict = Core.blackScreenVerdict(firstFrameSeen, playingNow,
+                bufferingNow, System.currentTimeMillis() - playStartAtMs,
+                pos - playStartPosMs, blackRecovered);
+        if (verdict == 0) { // buffering/paused/slow: keep watching
+            ui.postDelayed(() -> blackCheck(it, gen, hint, errTv),
+                    "blackWatch", 4000);
+            return;
+        }
+        collectDiag(player);
+        if (verdict == 1) {
+            blackRecovered = true;
+            crumb("12 黑屏恢复Surface " + lastDiag);
+            try {
+                // Reattach surface + refit; buffer = video size, and
+                // force disc/overlay fully GONE (no fading layer).
+                if (surfaceView != null
+                        && surfaceView.getSurfaceTexture() != null) {
+                    Surface old = playSurface;
+                    playSurface = surfaceFor(surfaceView.getSurfaceTexture());
+                    player.setSurface(playSurface);
+                    if (old != null && old != playSurface) old.release();
+                    if (videoW > 0 && videoH > 0)
+                        surfaceView.getSurfaceTexture()
+                                .setDefaultBufferSize(videoW, videoH);
+                }
+                if (discCol != null) discCol.setVisibility(View.GONE);
+                fitSurface(videoW, videoH);
+                surfaceView.invalidate();
+            } catch (Exception ignored) {}
+            hint.setText("画面没出来，正在恢复…");
+            showHint(hint);
+            ui.postDelayed(() -> blackCheck(it, gen, hint, errTv),
+                    "blackWatch", 5000);
+            return;
+        }
+        // verdict 2: downgrade HLS once, else switch line, else card
+        crumb("12 黑屏换线/降级 " + lastDiag);
+        boolean online = it.srcId != null && it.srcId.startsWith("online");
+        if (online && !downgradeTried
+                && (PlayProxy.isPlaylist(it.videoUrl, null)
+                    || PlayProxy.lastWasPlaylist)) {
+            pendingDowngrade = true;
+            toast("这条线画面黑（编码可能不支持），降级清晰度重试…");
+            showPlayerKeep(it, pos);
+            return;
+        }
+        if (tryAutoSwitch(it, pos, hint)) return;
+        autoChainActive = false;
+        playErrorShown = true;
+        stopLoading(); syncDisc();
+        try { player.pause(); } catch (Exception ignored) {}
+        if (loadingBox != null) {
+            loadingBox.setVisibility(View.VISIBLE);
+            loadingBox.setLayoutParams(errorLayoutParams());
+            loadingBox.bringToFront();
+        }
+        if (loadSpin != null) loadSpin.setVisibility(View.GONE);
+        if (loadTv != null) { loadTv.setVisibility(View.VISIBLE);
+            loadTv.setText("播放失败：有进度没画面（黑屏）\n"
+                + (online ? "来源：" + it.srcName + " · " : "文件：")
+                + it.fileName
+                + "\n安卓原生解码器可能不支持这个编码（HEVC 10bit/杜比视界常见），没有其他线路可换。点「用其他播放器打开」换 MX/VLC/Kodi，或换个源。"
+                + (downgradeTried ? "\n已降级重试过"
+                    + (PlayProxy.lastVariantCount > 0
+                        ? "（" + PlayProxy.lastVariantCount + " 条清晰度，选了 "
+                            + PlayProxy.lastVariant + "）"
+                        : "（单清晰度源，降级无可选）") : "")
+                + (lastDiag.isEmpty() ? "" : "\n" + lastDiag)); }
+        if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
+        if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
+        hint.setVisibility(View.GONE); errTv.setVisibility(View.GONE);
+        updatePlayUi(); setControlsVisible(true);
+    }
     void startPlayer(Core.Item it, long resumeMs, Surface surface, TextView hint, TextView errTv) {
         crumb("7 startPlayer");
         final int gen = ++playGen;
@@ -8409,7 +10197,11 @@ public class MainActivity extends Activity {
         releasePlayer();
         playerReady = false; playResumeMs = resumeMs;
         hint.setVisibility(View.GONE);
+        firstFrameSeen = false; blackRecovered = false;
+        playStartAtMs = 0; playStartPosMs = 0; lastDiag = "";
+        updateDiagTv();
         playbackStarted = false; // disc returns on retry
+        playErrorShown = false;
         startLoading();
         try {
             player = new MediaPlayer();
@@ -8437,7 +10229,9 @@ public class MainActivity extends Activity {
                 // and header-checking CDNs 403; route through local proxy
                 // so playlist + segments all carry the source's headers.
                 crumb("8 代理启动");
-                dataUrl = PlayProxy.wrap(it.videoUrl, headers);
+                boolean dg = pendingDowngrade; pendingDowngrade = false;
+                if (dg) downgradeTried = true;
+                dataUrl = PlayProxy.wrap(it.videoUrl, headers, dg);
                 crumb("8b 代理就绪");
             }
             crumb("9 setDataSource");
@@ -8448,8 +10242,13 @@ public class MainActivity extends Activity {
                 autoChainActive = false;
                 clearCrumbs(); // playback reached prepared: log served
                 playerReady = true;
+                // Disc hides once prepared+starting: left over the
+                // picture it occluded the left side during downgrade
+                // retries; black-screen watchdog still watches for
+                // the first frame separately.
                 playbackStarted = true;
                 syncDisc();
+                collectDiag(mp);
                 stopLoading();
                 hint.setVisibility(View.GONE);
                 autoOrient(mp.getVideoWidth(), mp.getVideoHeight());
@@ -8459,6 +10258,10 @@ public class MainActivity extends Activity {
                         prefs.getInt("skipIntroSec", 0), resumeMs, mp.getDuration());
                 if (startMs > 0) mp.seekTo((int) startMs);
                 mp.start();
+                playStartAtMs = System.currentTimeMillis();
+                try { playStartPosMs = mp.getCurrentPosition(); }
+                catch (Exception ignored) { playStartPosMs = startMs; }
+                armBlackWatchdog(it, gen, hint, errTv);
                 postFit();
                 ui.postDelayed(this::postFit, "fitsettle", 400);
                 applySpeed();
@@ -8472,7 +10275,10 @@ public class MainActivity extends Activity {
             });
             player.setOnInfoListener((mp, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    firstFrameSeen = true;
                     playbackStarted = true;
+                    ui.removeCallbacksAndMessages("blackWatch");
+                    collectDiag(mp);
                     syncDisc(); // disc gone the moment frames render
                     postFit();
                     if (surfaceView != null) surfaceView.invalidate();
@@ -8496,24 +10302,32 @@ public class MainActivity extends Activity {
             player.setOnErrorListener((mp, what, extra) -> {
                 if (gen != playGen || mp != player) return true; // stale
                 ui.removeCallbacksAndMessages("prepareTimeout");
-                // Died before prepared: walk to the next line first.
-                if (!playerReady && tryAutoSwitch(it, resumeMs, hint))
+                // Died before prepared, or CDN refused (400/403/...):
+                // walk to the next line first (v0.7.23, 八仙 400).
+                boolean cdnRefused = it.srcId != null
+                        && it.srcId.startsWith("online")
+                        && PlayProxy.lastStatus >= 400;
+                if ((!playerReady || cdnRefused)
+                        && tryAutoSwitch(it, resumeMs, hint))
                     return true;
                 autoChainActive = false;
                 clearCrumbs(); // handled error, not a silent death
                 playerReady = false;
+                playErrorShown = true;
                 stopLoading();
-                if (discCol != null) discCol.setVisibility(View.GONE);
+                syncDisc(); // disc off, never over the error card
                 if (loadingBox != null) {
                     loadingBox.setVisibility(View.VISIBLE);
-                    loadingBox.setLayoutParams(loadingLayoutParams());
+                    loadingBox.setLayoutParams(errorLayoutParams());
+                    loadingBox.bringToFront();
                 }
                 if (loadSpin != null) loadSpin.setVisibility(View.GONE);
                 boolean online = it.srcId != null && it.srcId.startsWith("online");
                 if (loadTv != null) { loadTv.setVisibility(View.VISIBLE); loadTv.setText("播放失败（错误码 " + what + " / " + extra + "）\n"
                         + (online ? "来源：" + it.srcName + " · " + it.fileName
                                 : "文件：" + it.fileName)
-                        + "\n" + (online ? onlineErrHint(extra) : errHint(extra))); }
+                        + "\n" + (online ? onlineErrHint(extra) : errHint(extra))
+                        + (lastDiag.isEmpty() ? "" : "\n" + lastDiag)); }
                 if (retryBtn != null) retryBtn.setVisibility(View.VISIBLE);
                 if (externalBtn != null) externalBtn.setVisibility(View.VISIBLE);
                 hint.setVisibility(View.GONE);
@@ -8556,9 +10370,14 @@ public class MainActivity extends Activity {
             ui.removeCallbacksAndMessages("prepareTimeout");
             if (tryAutoSwitch(it, resumeMs, hint)) return;
             autoChainActive = false;
+            playErrorShown = true;
             stopLoading();
-            if (discCol != null) discCol.setVisibility(View.GONE);
-            if (loadingBox != null) loadingBox.setVisibility(View.VISIBLE);
+            syncDisc();
+            if (loadingBox != null) {
+                loadingBox.setVisibility(View.VISIBLE);
+                loadingBox.setLayoutParams(errorLayoutParams());
+                loadingBox.bringToFront();
+            }
             if (loadSpin != null) loadSpin.setVisibility(View.GONE);
             String hint2 = Core.netHint(e.getMessage());
             if (loadTv != null) { loadTv.setVisibility(View.VISIBLE); loadTv.setText("播放失败：打不开这个文件\n文件：" + it.fileName + "\n"
@@ -8627,7 +10446,10 @@ public class MainActivity extends Activity {
             surfaceView.setLayoutParams(new FrameLayout.LayoutParams(nw, nh, Gravity.CENTER));
             try {
                 SurfaceTexture st = surfaceView.getSurfaceTexture();
-                if (st != null) st.setDefaultBufferSize(nw, nh);
+                // Buffer at video size (decoder native), not the
+                // scaled view box; 0-size buffer = black picture.
+                if (st != null && videoW > 0 && videoH > 0)
+                    st.setDefaultBufferSize(videoW, videoH);
             } catch (Exception ignored) {}
             surfaceView.requestLayout();
             surfaceView.invalidate();
@@ -8636,6 +10458,7 @@ public class MainActivity extends Activity {
     }
     void releasePlayer() {
         ui.removeCallbacksAndMessages("prepareTimeout");
+        ui.removeCallbacksAndMessages("blackWatch");
         if (player != null) {
             try { player.release(); } catch (Exception ignored) {}
             player = null; playerReady = false;
@@ -8683,6 +10506,7 @@ public class MainActivity extends Activity {
         fillTopBtn = null; nextBtn = null; volBtn = null; volBar = null; volPctTv = null;
         moreBtn = null; playerHint = null;
         durTimeTv = null; clockTv = null; netTv = null; battTv = null;
+        cacheTv = null; codecTv = null; lockBtn = null; controlsLocked = false;
         if (discAnim != null) { discAnim.cancel(); discAnim = null; }
         discCol = null; discWrap = null; panelView = null; panelBox = null;
         loadingBox = null; loadTv = null; retryBtn = null; externalBtn = null; loadSpin = null; bufferingNow = false;
@@ -8712,8 +10536,10 @@ public class MainActivity extends Activity {
         if (inPlayer && surfaceView != null && playing != null) {
             handlePlayerBack(); return;
         }
-        if (curTab == 4 && onlineState == 2) { showOnlineSite(null); return; }
-        if (curTab == 4 && onlineState == 1) { showOnline(); return; }
+        if (chartDetailOpen) { chartDetailOpen = false; onlineGen++; showHome(0); return; }
+        if (curTab == 4 && settingsSection != null) { settingsSection = null; showSettingsPage(); return; }
+        if (curTab == 2 && onlineState == 2) { showOnlineSite(null); return; }
+        if (curTab == 2 && onlineState == 1) { showOnline(); return; }
         super.onBackPressed();
     }
     // ---- Remote keys (v0.4.17) ----
@@ -8883,9 +10709,19 @@ public class MainActivity extends Activity {
     // they go through a user-run CatPawOpen / drpy-node style service.
     // Nothing is built in: all addresses are typed in by the user.
     String httpGetText(String url) throws Exception {
+        return httpGetText(url, null);
+    }
+    String httpGetConfig(String url) throws Exception {
+        Map<String, String> h = new HashMap<>();
+        h.put("User-Agent", "okhttp/4.9.1");
+        return httpGetText(url, h);
+    }
+    String httpGetText(String url, Map<String, String> hdrs) throws Exception {
         HttpURLConnection c = conn(url, "GET", null);
         c.setRequestProperty("User-Agent",
                 "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+        if (hdrs != null) for (Map.Entry<String, String> e : hdrs.entrySet())
+            c.setRequestProperty(e.getKey(), e.getValue());
         int code = c.getResponseCode();
         if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
         return readAll(c.getInputStream(), 8_000_000);
@@ -8893,75 +10729,429 @@ public class MainActivity extends Activity {
     ScrollView onlineScroll(LinearLayout root) {
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(BG);
-        sv.setOnScrollChangeListener((v, x, y, ox, oy) -> scheduleRefill(200));
+        onlineSv = sv;
+        sv.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            if (onlineState == 0) onlineScrollY = y;
+            scheduleRefill(200);
+        });
         sv.addView(root);
+        if (onlineState == 0 && onlineScrollY > 0)
+            sv.post(() -> sv.scrollTo(0, onlineScrollY));
         return sv;
+    }
+    /** Runtime status (v0.7.18, Koreplay-style runtime layer):
+     *  which local runtimes exist and how loaded sources split. */
+    LinearLayout runtimeCard() {
+        LinearLayout card = cardBox();
+        card.addView(sectionTitle("运行时"));
+        int py = 0, js = 0, jar = 0, other = 0;
+        for (Online.Site s : onlineSites) {
+            if (s.isPy()) py++; else if (s.isJs()) js++;
+            else if (s.type == 3) jar++; else other++;
+        }
+        String counts = onlineSites.isEmpty() ? "还没加载配置"
+                : "已加载源：采集/服务 " + other + " · py " + py
+                + " · 猫源JS " + js + " · jar " + jar;
+        card.addView(tv((Plugin.runtimeEnabled(Plugin.ID_PY) ? "●" : "○")
+                + " Python 3.11 运行时：py 源本地运行"
+                + (Plugin.runtimeEnabled(Plugin.ID_PY) ? "" : "（已停用）") + "\n"
+                + (Plugin.runtimeEnabled(Plugin.ID_JS) ? "●" : "○")
+                + " QuickJS 运行时：猫源 JS / drpy 规则本地运行"
+                + (Plugin.runtimeEnabled(Plugin.ID_JS) ? "" : "（已停用）") + "\n"
+                + (Plugin.runtimeEnabled(Plugin.ID_JAR) ? "●" : "○")
+                + " jar 蜘蛛运行时：csp_ 蜘蛛本地运行"
+                + (Plugin.runtimeEnabled(Plugin.ID_JAR) ? "" : "（已停用）")
+                + "\n" + counts,
+                T_SMALL, SUB));
+        Button clear = btn("清 JS / jar 源缓存（下次进源重新下载）");
+        clear.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
+        clear.setOnClickListener(v -> {
+            JsSpider.releaseCache();
+            JarSpider.releaseCache();
+            try {
+                for (String dn : new String[]{"jsspiders", "jarspiders"}) {
+                    File dir = new File(getFilesDir(), dn);
+                    File[] fs = dir.listFiles();
+                    if (fs != null) for (File f : fs) {
+                        f.setWritable(true);
+                        f.delete();
+                    }
+                }
+            } catch (Exception ignored) {}
+            toast("JS / jar 源缓存已清");
+        });
+        card.addView(clear);
+        return card;
+    }
+
+    // ---------- saved TVBox configs (v0.7.20) ----------
+    List<Online.ConfigEntry> savedConfigs() {
+        return Online.parseConfigs(prefs.getString("online_configs", ""),
+                prefs.getString("online_tvbox_url", ""));
+    }
+    void persistConfigs(List<Online.ConfigEntry> list, String curUrl) {
+        prefs.edit()
+                .putString("online_configs", Online.serializeConfigs(list))
+                .putString("online_config_current", curUrl == null ? "" : curUrl)
+                .putString("online_tvbox_url", curUrl == null ? "" : curUrl)
+                .apply();
+    }
+    /** Load a config; only a VALID one (parses to sources) becomes
+     *  current. Invalid configs never steal the current slot. */
+    void loadConfig(Online.ConfigEntry entry, TextView status) {
+        List<Online.ConfigEntry> list = savedConfigs();
+        Online.upsertConfig(list, entry.name, entry.url);
+        Online.ConfigEntry cur = Online.currentConfig(list,
+                prefs.getString("online_config_current", ""));
+        persistConfigs(list, cur == null ? "" : cur.url);
+        if (Online.isCatPawInterface(entry.url)) {
+            // Kept in the saved list for later; never run as drpy.
+            if (status != null) status.setText("「" + entry.name + "」"
+                    + Online.CATPAW_MSG);
+            toast(Online.CATPAW_MSG);
+            return;
+        }
+        if (status != null) status.setText("正在加载「" + entry.name + "」…");
+        int gen = ++onlineGen;
+        pool.execute(() -> {
+            try {
+                String json = httpGetConfig(entry.url);
+                List<Online.Site> sites = Online.parseTvBoxConfig(json);
+                List<Online.Parse> parses = Online.parseParses(json);
+                ui.post(() -> {
+                    if (gen != onlineGen) return;
+                    if (sites.isEmpty()) {
+                        if (status != null) status.setText(
+                                Online.configErrorText(entry.name, json));
+                    } else {
+                        onlineSites = sites;
+                        onlineParses = parses;
+                        persistConfigs(savedConfigs(), entry.url);
+                        toast("已切换「" + entry.name + "」· " + sites.size() + " 个源");
+                        showOnline();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> { if (gen == onlineGen && status != null)
+                    status.setText("「" + entry.name + "」加载失败：" + e.getMessage()
+                            + "（未设为当前）"); });
+            }
+        });
+    }
+    /** Default entry: try current first, then the rest in saved
+     *  order; first config that parses to sources wins and becomes
+     *  current. No manual picking needed. */
+    void autoLoadFirstValidConfig(TextView status) {
+        autoLoadFirstValidConfig(status, null, null);
+    }
+    void autoLoadFirstValidConfig(TextView status, Runnable onLoaded,
+                                  Runnable onFail) {
+        List<Online.ConfigEntry> list = savedConfigs();
+        if (list.isEmpty()) return;
+        Online.ConfigEntry cur = Online.currentConfig(list,
+                prefs.getString("online_config_current",
+                        prefs.getString("online_tvbox_url", "")));
+        List<Online.ConfigEntry> order = new ArrayList<>();
+        if (cur != null) order.add(cur);
+        for (Online.ConfigEntry e : list)
+            if (cur == null || !e.url.equals(cur.url)) order.add(e);
+        int gen = ++onlineGen;
+        pool.execute(() -> {
+            StringBuilder fails = new StringBuilder();
+            for (Online.ConfigEntry e : order) {
+                if (Online.isCatPawInterface(e.url)) {
+                    fails.append("「").append(e.name)
+                            .append("」是猫源接口，本地跑不了；");
+                    continue;
+                }
+                try {
+                    ui.post(() -> { if (gen == onlineGen && status != null
+                            && status.isAttachedToWindow())
+                        status.setText("正在自动加载「" + e.name + "」…"); });
+                    String json = httpGetConfig(e.url);
+                    List<Online.Site> sites = Online.parseTvBoxConfig(json);
+                    if (sites.isEmpty()) {
+                        fails.append(Online.configErrorText(e.name, json))
+                                .append("；");
+                        continue;
+                    }
+                    List<Online.Parse> parses = Online.parseParses(json);
+                    ui.post(() -> {
+                        if (gen != onlineGen) return;
+                        onlineSites = sites;
+                        onlineParses = parses;
+                        persistConfigs(savedConfigs(), e.url);
+                        toast("已自动加载「" + e.name + "」· "
+                                + sites.size() + " 个源");
+                        if (onLoaded != null) onLoaded.run();
+                        else showOnline();
+                    });
+                    return;
+                } catch (Exception ex) {
+                    fails.append("「").append(e.name).append("」")
+                            .append(ex.getMessage()).append("；");
+                }
+            }
+            ui.post(() -> { if (gen != onlineGen) return;
+                if (status != null && status.isAttachedToWindow())
+                    status.setText("配置都没加载出来：" + fails
+                            + "点下面配置条目重试，或检查网络。");
+                if (onFail != null) onFail.run(); });
+        });
+    }
+    void renameConfig(Online.ConfigEntry entry) {
+        EditText f = field("配置名称", entry.name, false);
+        new AlertDialog.Builder(this)
+                .setTitle("改名")
+                .setView(f)
+                .setPositiveButton("保存", (d, w) -> {
+                    String n = f.getText().toString().trim();
+                    if (n.isEmpty()) { toast("名称不能为空"); return; }
+                    List<Online.ConfigEntry> list = savedConfigs();
+                    Online.upsertConfig(list, n, entry.url);
+                    Online.ConfigEntry cur = Online.currentConfig(list,
+                            prefs.getString("online_config_current", ""));
+                    persistConfigs(list, cur == null ? "" : cur.url);
+                    showOnline();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    interface AggCb {
+        void first(Online.Site s, Online.Vod v);
+        void done(int total);
+    }
+    /** Aggregate search: every supported source, results grouped by
+     *  source as they land. Click a result -> that source's detail. */
+    void showAggregateSearch(String keyword, List<Online.Site> singles) {
+        stopVideo();
+        chartDetailOpen = false;
+        onlineState = 0;
+        LinearLayout root = col();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = tv("‹ 在线", 18, ACC);
+        back.setPadding(dp(6), dp(8), dp(12), dp(8));
+        back.setFocusable(true);
+        back.setOnClickListener(v -> { onlineGen++; showOnline(); });
+        head.addView(back);
+        TextView h = tv("聚合搜索「" + keyword + "」", 20, TXT);
+        h.getPaint().setFakeBoldText(true);
+        h.setSingleLine(true);
+        h.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        head.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(head);
+        TextView status = tv("正在搜全部源…", T_SMALL, SUB);
+        root.addView(status);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        root.addView(results);
+        setContentView(withNav(onlineScroll(root), 2));
+        runAggregateSearch(keyword, singles, status, results, null);
+    }
+    /** Shared aggregate runner (online page + chart detail): searches
+     *  every supported source in turn, grouped results as they land,
+     *  status shows 已搜 x/N. Back bumps onlineGen to cancel. */
+    void runAggregateSearch(String keyword, List<Online.Site> singles,
+                            TextView status, LinearLayout results,
+                            AggCb cb) {
+        List<Online.Site> all = new ArrayList<>();
+        for (Online.Site s : singles) if (s.supported()) all.add(s);
+        for (Online.Site s : onlineSites) if (s.supported()) all.add(s);
+        status.setText("正在搜 " + all.size() + " 个源…");
+        int gen = ++onlineGen;
+        pool.execute(() -> {
+            int done = 0, hitSources = 0, total = 0;
+            for (Online.Site s : all) {
+                if (gen != onlineGen) return;
+                List<Online.Vod> vods = new ArrayList<>();
+                try {
+                    String body;
+                    if (s.isLocalSpider()) {
+                        body = spiderCall(s, "search",
+                                "{\"key\":" + org.json.JSONObject.quote(keyword)
+                                        + ",\"pg\":1}");
+                    } else {
+                        body = httpGetText(Online.searchUrl(s, keyword, 1));
+                    }
+                    vods = parseOnlineBody(s, body).vods;
+                } catch (Exception ignored) {}
+                done++;
+                if (!vods.isEmpty()) {
+                    if (total == 0 && cb != null)
+                        cb.first(s, vods.get(0));
+                    hitSources++; total += vods.size();
+                }
+                final int dF = done, hsF = hitSources, totF = total;
+                final List<Online.Vod> vF = vods;
+                ui.post(() -> {
+                    if (gen != onlineGen) return;
+                    status.setText(dF < all.size()
+                            ? "已搜 " + dF + "/" + all.size() + " 个源 · "
+                                    + hsF + " 个源有结果 · 共 " + totF + " 条"
+                            : "搜完了：" + hsF + "/" + all.size()
+                                    + " 个源有结果 · 共 " + totF + " 条"
+                                    + (totF == 0 ? "，换个片名试" : ""));
+                    if (vF.isEmpty()) return;
+                    results.addView(sectionTitle(s.name + "（" + vF.size() + "）"));
+                    int cap = Math.min(vF.size(), 12);
+                    for (int i = 0; i < cap; i++) {
+                        Online.Vod vod = vF.get(i);
+                        LinearLayout row = new LinearLayout(this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(dp(6), dp(6), dp(6), dp(6));
+                        row.setBackground(strokeBg(CARD, CARD_LINE, 16));
+                        ImageView iv = new ImageView(this);
+                        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        Core.Item pit = new Core.Item();
+                        pit.title = vod.name; pit.posterUrl = vod.pic;
+                        pit.srcId = "online"; pit.srcName = s.name;
+                        pit.posterReferer = Online.origin(s.api);
+                        row.addView(iv, new LinearLayout.LayoutParams(dp(54), dp(76)));
+                        loadPoster(pit, iv);
+                        LinearLayout tx = new LinearLayout(this);
+                        tx.setOrientation(LinearLayout.VERTICAL);
+                        tx.setPadding(dp(12), 0, 0, 0);
+                        TextView nm = tv(vod.name, T_BODY, TXT);
+                        nm.setSingleLine(true);
+                        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        tx.addView(nm);
+                        String sub = (vod.year.isEmpty() ? "" : vod.year + " · ")
+                                + vod.remarks;
+                        if (!sub.trim().isEmpty())
+                            tx.addView(tv(sub, T_SMALL, SUB));
+                        row.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
+                        row.setFocusable(true);
+                        row.setContentDescription(vod.name);
+                        row.setOnClickListener(v -> {
+                            onlineGen++; // stop the aggregate search
+                            chartDetailOpen = false;
+                            curTab = 2;
+                            onlineSite = s;
+                            fetchOnlineDetail(s, vod);
+                        });
+                        LinearLayout.LayoutParams rlp =
+                                new LinearLayout.LayoutParams(-1, -2);
+                        rlp.setMargins(0, dp(4), 0, dp(4));
+                        results.addView(row, rlp);
+                    }
+                });
+            }
+            final int totF2 = total;
+            if (cb != null) ui.post(() -> {
+                if (gen == onlineGen) cb.done(totF2);
+            });
+        });
     }
     void showOnline() {
         stopVideo();
         onlineState = 0;
         onlineSite = null;
         LinearLayout root = col();
-        root.addView(sectionTitle("◎ 在线源"));
-        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源、type4 服务源、py 源可直接用"
-                + "（py 源在应用内 Python 运行时里跑）；猫源(JS)、jar 蜘蛛仍需 drpy-node 服务。"
-                + "地址都由你自己填，应用不内置任何片源；py 源是你自己加的代码，"
-                + "会在应用内执行，只加你信得过的源。", T_SMALL, SUB);
+        root.addView(sectionTitle("◎ 在线"));
+        // v0.7.27 分区: 源列表(常用)在前, 配置/运行时/添加/服务在后
+        LinearLayout secSources = new LinearLayout(this);
+        secSources.setOrientation(LinearLayout.VERTICAL);
+        View runtimeView = null; View configBox = null;
+        View singleBox = null; View svcBox = null;
+        TextView tip = tv("TVBox 配置里的 JSON/XML 采集源、type4 服务源、py 源、猫源 JS、jar 蜘蛛都可直接用"
+                + "（py / JS / jar 三层运行时都在应用内本地跑）；"
+                + "地址都由你自己填，应用不内置任何片源；"
+                + "py/JS/jar 源是你自己加的代码，会在应用内执行，只加你信得过的源。", T_SMALL, SUB);
         tip.setPadding(dp(2), dp(2), dp(2), dp(8));
-        root.addView(tip);
+        runtimeView = runtimeCard();
 
         LinearLayout box = cardBox();
-        box.addView(sectionTitle("TVBox 配置"));
-        EditText cfgField = field("配置 URL（http…/xxx.json）",
-                prefs.getString("online_tvbox_url", ""), false);
-        box.addView(cfgField);
-        Button load = btnPrimary("加载配置");
-        load.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+        box.addView(sectionTitle("TVBox 配置（可加多个，点条目切换）"));
+        List<Online.ConfigEntry> configs = savedConfigs();
+        Online.ConfigEntry curCfg = Online.currentConfig(configs,
+                prefs.getString("online_config_current",
+                        prefs.getString("online_tvbox_url", "")));
         TextView cfgStatus = tv(onlineSites.isEmpty() ? "" :
-                "已加载 " + onlineSites.size() + " 个源", T_SMALL, SUB);
+                "当前「" + (curCfg == null ? "" : curCfg.name) + "」已加载 "
+                + onlineSites.size() + " 个源", T_SMALL, SUB);
+        if (configs.isEmpty()) {
+            box.addView(tv("还没加配置，在下面填 URL 添加第一个。", T_SMALL, SUB));
+        }
+        for (Online.ConfigEntry e : configs) {
+            boolean isCur = curCfg != null && curCfg.url.equals(e.url);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            Button b = btn((isCur ? "● 当前 · " : "○ ") + e.name);
+            b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(BTN_H), 1));
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            b.setPadding(dp(14), dp(4), dp(14), dp(4));
+            b.setOnClickListener(v -> loadConfig(e, cfgStatus));
+            Button ren = btn("改名");
+            ren.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(BTN_H)));
+            ren.setOnClickListener(v -> renameConfig(e));
+            Button del = btn("删除");
+            del.setLayoutParams(new LinearLayout.LayoutParams(dp(72), dp(BTN_H)));
+            del.setOnClickListener(v -> {
+                List<Online.ConfigEntry> list = savedConfigs();
+                list.removeIf(x -> x.url.equals(e.url));
+                Online.ConfigEntry cur = Online.currentConfig(list,
+                        prefs.getString("online_config_current", ""));
+                boolean wasCur = curCfg != null && curCfg.url.equals(e.url);
+                persistConfigs(list, cur == null ? "" : cur.url);
+                toast("已删除「" + e.name + "」");
+                if (wasCur && cur != null) loadConfig(cur, cfgStatus);
+                else if (wasCur) { onlineSites = new ArrayList<>();
+                    onlineParses = new ArrayList<>(); showOnline(); }
+                else showOnline();
+            });
+            row.addView(b); row.addView(ren); row.addView(del);
+            box.addView(row);
+            TextView u = tv(e.url, T_CAPTION, SUB);
+            u.setPadding(dp(14), 0, dp(14), dp(6));
+            box.addView(u);
+        }
+        EditText cfgNameField = field("名称（可空，自动取域名）", "", false);
+        box.addView(cfgNameField);
+        EditText cfgField = field("配置 URL（http…/xxx.json）", "", false);
+        box.addView(cfgField);
+        Button load = btnPrimary("添加并切换到这个配置");
+        load.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
         load.setOnClickListener(v -> {
             String url = cfgField.getText().toString().trim();
             if (!url.startsWith("http")) { toast("先填配置 URL"); return; }
-            prefs.edit().putString("online_tvbox_url", url).apply();
-            cfgStatus.setText("正在加载配置…");
-            int gen = ++onlineGen;
-            pool.execute(() -> {
-                try {
-                    String json = httpGetText(url);
-                    List<Online.Site> sites = Online.parseTvBoxConfig(json);
-                    List<Online.Parse> parses = Online.parseParses(json);
-                    ui.post(() -> {
-                        if (gen != onlineGen) return;
-                        onlineSites = sites;
-                        onlineParses = parses;
-                        if (sites.isEmpty()) cfgStatus.setText("没解析出源：配置可能不是明文 JSON"
-                                + "（加密/压缩配置暂不支持）");
-                        else showOnline();
-                    });
-                } catch (Exception e) {
-                    ui.post(() -> { if (gen == onlineGen)
-                        cfgStatus.setText("加载失败：" + e.getMessage()); });
-                }
-            });
+            String name = cfgNameField.getText().toString().trim();
+            List<Online.ConfigEntry> list = savedConfigs();
+            int idx = Online.upsertConfig(list, name, url);
+            loadConfig(list.get(idx), cfgStatus);
         });
         box.addView(load);
         box.addView(cfgStatus);
-        root.addView(box);
+        configBox = box;
 
         // Single .py source added by hand (saved locally, deletable).
         LinearLayout single = cardBox();
-        single.addView(sectionTitle("单独添加 py 源"));
-        EditText pyUrlField = field("py 源链接（http….py）", "", false);
+        single.addView(sectionTitle("单独添加 py / JS 源"));
+        EditText pyUrlField = field("py / JS 源链接（http….py 或 ….js）", "", false);
         single.addView(pyUrlField);
         EditText pyNameField = field("名称（可空，自动取文件名）", "", false);
         single.addView(pyNameField);
-        Button addPy = btnPrimary("添加 py 源");
+        Button addPy = btnPrimary("添加 py / JS 源");
         addPy.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
         addPy.setOnClickListener(v -> {
             String url = pyUrlField.getText().toString().trim();
             String name = pyNameField.getText().toString().trim();
-            if (!url.startsWith("http") || !url.toLowerCase().contains(".py")) {
-                toast("先填 .py 源链接"); return;
+            String lowUrl = url.toLowerCase();
+            if (!url.startsWith("http") || !(lowUrl.contains(".py") || lowUrl.contains(".js"))) {
+                toast("先填 .py 或 .js 源链接"); return;
+            }
+            if (Online.isCatPawInterface(url)) {
+                List<Online.ConfigEntry> list = savedConfigs();
+                Online.upsertConfig(list, name, url);
+                Online.ConfigEntry cur = Online.currentConfig(list,
+                        prefs.getString("online_config_current", ""));
+                persistConfigs(list, cur == null ? "" : cur.url);
+                toast(Online.CATPAW_MSG);
+                showOnline();
+                return;
             }
             if (name.isEmpty()) name = Online.pyNameFromUrl(url);
             List<Online.Site> cur = Online.parseSinglePy(
@@ -8980,12 +11170,33 @@ public class MainActivity extends Activity {
             showOnline();
         });
         single.addView(addPy);
-        root.addView(single);
+        singleBox = single;
 
         List<Online.Site> singles = Online.parseSinglePy(
                 prefs.getString("online_single_py", "[]"));
+        if (!onlineSites.isEmpty() || !singles.isEmpty()) {
+            LinearLayout aggRow = new LinearLayout(this);
+            aggRow.setOrientation(LinearLayout.HORIZONTAL);
+            EditText aggField = field("聚合搜索：搜全部源",
+                    pendingSearchTitle, false);
+            aggRow.addView(aggField, new LinearLayout.LayoutParams(0, dp(FIELD_H), 1));
+            Button aggBtn = btnPrimary("聚合搜");
+            aggBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(96), dp(FIELD_H)));
+            aggBtn.setOnClickListener(v -> {
+                String kw = aggField.getText().toString().trim();
+                if (kw.isEmpty()) { toast("先填片名"); return; }
+                showAggregateSearch(kw, singles);
+            });
+            aggField.setOnEditorActionListener((v, a, e) -> {
+                String kw = aggField.getText().toString().trim();
+                if (!kw.isEmpty()) showAggregateSearch(kw, singles);
+                return true;
+            });
+            aggRow.addView(aggBtn);
+            secSources.addView(aggRow);
+        }
         if (!singles.isEmpty()) {
-            root.addView(sectionTitle("我添加的 py 源（" + singles.size() + "）"));
+            secSources.addView(sectionTitle("我添加的 py / JS 源（" + singles.size() + "）"));
             for (Online.Site s : singles) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -8994,7 +11205,8 @@ public class MainActivity extends Activity {
                 b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                 b.setPadding(dp(14), dp(4), dp(14), dp(4));
                 b.setOnClickListener(v -> {
-                    onlineSite = s; onlineCatId = ""; onlineKeyword = "";
+                    onlineSite = s; onlineCatId = "";
+                    onlineKeyword = pendingSearchTitle; pendingSearchTitle = "";
                     onlinePage = 1; onlineCats = recallCats(s);
                     showOnlineSite(null);
                     fetchOnlineList();
@@ -9018,12 +11230,12 @@ public class MainActivity extends Activity {
                 });
                 row.addView(b);
                 row.addView(del);
-                root.addView(row);
+                secSources.addView(row);
             }
         }
 
         if (!onlineSites.isEmpty()) {
-            root.addView(sectionTitle("源列表（" + onlineSites.size() + "）"));
+            secSources.addView(sectionTitle("源列表（" + onlineSites.size() + "）"));
             for (Online.Site s : onlineSites) {
                 Button b = btn((s.supported() ? "" : "🔒 ") + s.name + " · " + s.kindLabel());
                 b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
@@ -9031,17 +11243,17 @@ public class MainActivity extends Activity {
                 b.setPadding(dp(14), dp(4), dp(14), dp(4));
                 if (s.supported()) {
                     b.setOnClickListener(v -> {
-                        onlineSite = s; onlineCatId = ""; onlineKeyword = "";
+                        onlineSite = s; onlineCatId = "";
+                    onlineKeyword = pendingSearchTitle; pendingSearchTitle = "";
                         onlinePage = 1; onlineCats = recallCats(s);
                         showOnlineSite(null);
                         fetchOnlineList();
                     });
                 } else {
                     b.setOnClickListener(v -> toast("「" + s.name + "」是" + s.kindLabel()
-                            + "，本地无 JS/jar 运行时；先开 drpy-node，把服务配置地址"
-                            + " http://127.0.0.1:5757/config/1 填到下面加载"));
+                            + "，这个类型暂时进不了"));
                 }
-                root.addView(b);
+                secSources.addView(b);
             }
         }
 
@@ -9089,8 +11301,38 @@ public class MainActivity extends Activity {
         });
         svc.addView(probe);
         svc.addView(svcStatus);
-        root.addView(svc);
-        setContentView(withNav(onlineScroll(root), 4));
+        svcBox = svc;
+        // v0.7.29: entering online auto-loads the current config;
+        // source list sits on top, tip below it.
+        if (onlineSites.isEmpty() && !configs.isEmpty()
+                && !onlineAutoLoadUrl.equals("tried")) {
+            onlineAutoLoadUrl = "tried";
+            TextView loading = tv("正在自动加载配置…", T_BODY, SUB);
+            secSources.addView(loading);
+            root.addView(secSources);
+            root.addView(tip);
+            root.addView(sectionTitle("配置与运行时"));
+            if (configBox != null) root.addView(configBox);
+            if (runtimeView != null) root.addView(runtimeView);
+            root.addView(sectionTitle("添加源"));
+            if (singleBox != null) root.addView(singleBox);
+            if (svcBox != null) root.addView(svcBox);
+            setContentView(withNav(onlineScroll(root), 2));
+            autoLoadFirstValidConfig(loading);
+            return;
+        }
+        if (secSources.getChildCount() > 0) root.addView(secSources);
+        else root.addView(tv(onlineSites.isEmpty() && curCfg != null
+                ? "当前配置「" + curCfg.name + "」没加载出来，点下面配置条目重试。"
+                : "还没有源，先在下面加一个 TVBox 配置。", T_SMALL, SUB));
+        root.addView(tip);
+        root.addView(sectionTitle("配置与运行时"));
+        if (configBox != null) root.addView(configBox);
+        if (runtimeView != null) root.addView(runtimeView);
+        root.addView(sectionTitle("添加源"));
+        if (singleBox != null) root.addView(singleBox);
+        if (svcBox != null) root.addView(svcBox);
+        setContentView(withNav(onlineScroll(root), 2));
     }
 
     static final long ONLINE_TTL_LIST = 10 * 60_000L;
@@ -9135,7 +11377,7 @@ public class MainActivity extends Activity {
         return s.api + "|list|" + onlineKeyword + "|" + onlineCatId + "|" + onlinePage;
     }
     Online.Page parseOnlineBody(Online.Site s, String body) {
-        return s.type == 0 && !s.isPy()
+        return s.type == 0 && !s.isLocalSpider()
                 ? Online.parseMacXml(body) : Online.parseMacJson(body);
     }
     void rememberCats(Online.Site s, List<Online.Cat> cats) {
@@ -9183,7 +11425,7 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 FetchRes r = new FetchRes();
-                if (s.isPy()) {
+                if (s.isLocalSpider()) {
                     r = fetchPyList(s);
                 } else {
                     r.body = httpGetText(url);
@@ -9203,9 +11445,9 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 ui.post(() -> {
                     if (gen != onlineGen || onlineSite != s) return;
-                    if (s.isPy()) {
+                    if (s.isLocalSpider()) {
                         new AlertDialog.Builder(this)
-                                .setTitle("py 源加载失败")
+                                .setTitle(s.spiderKind() + " 源加载失败")
                                 .setMessage(String.valueOf(e.getMessage()))
                                 .setPositiveButton("重试", (d, w) -> {
                                     showOnlineSite(null); fetchOnlineList(true);
@@ -9238,8 +11480,8 @@ public class MainActivity extends Activity {
             pool.execute(() -> {
                 try {
                     String body;
-                    if (s.isPy()) {
-                        body = PySpider.call(this, s, "category",
+                    if (s.isLocalSpider()) {
+                        body = spiderCall(s, "category",
                                 "{\"tid\":" + org.json.JSONObject.quote(next.id)
                                         + ",\"pg\":1}");
                     } else {
@@ -9251,10 +11493,21 @@ public class MainActivity extends Activity {
         }, 3000);
     }
 
+    /** One dispatch for config sites and single-added sources:
+     *  .py -> Python, .js -> QuickJS, csp_ -> jar. (v0.7.23:
+     *  type==3 must not swallow py/js into the jar loader.) */
+    String spiderCall(Online.Site s, String action, String args) throws Exception {
+        if (s.isPy()) return PySpider.call(this, s, action, args);
+        if (s.isJs()) return JsSpider.call(this, s, action, args);
+        if (s.isJar()) return JarSpider.call(this, s, action, args);
+        throw new Exception("这个源的类型认不出来（api=" + s.api
+                + "），.py 走 Python、.js 走 JS、csp_ 走 jar，"
+                + "其他 type3 源暂时跑不了");
+    }
     FetchRes fetchPyList(Online.Site s) throws Exception {
         FetchRes r = new FetchRes();
         if (!onlineKeyword.isEmpty()) {
-            r.body = PySpider.call(this, s, "search",
+            r.body = spiderCall(s, "search",
                     "{\"key\":" + org.json.JSONObject.quote(onlineKeyword)
                             + ",\"pg\":" + onlinePage + "}");
             r.pg = Online.parseMacJson(r.body);
@@ -9270,7 +11523,7 @@ public class MainActivity extends Activity {
                 r.pg.cats = onlineCats;
                 return r;
             }
-            r.body = PySpider.call(this, s, "home", "{}");
+            r.body = spiderCall(s, "home", "{}");
             r.pg = Online.parseMacJson(r.body);
             if (!r.pg.vods.isEmpty() || r.pg.cats.isEmpty()) return r;
             onlineCatId = r.pg.cats.get(0).id;
@@ -9278,7 +11531,7 @@ public class MainActivity extends Activity {
             first.pg.cats = r.pg.cats;
             return first;
         }
-        r.body = PySpider.call(this, s, "category",
+        r.body = spiderCall(s, "category",
                 "{\"tid\":" + org.json.JSONObject.quote(onlineCatId)
                         + ",\"pg\":" + onlinePage + "}");
         r.pg = Online.parseMacJson(r.body);
@@ -9440,7 +11693,7 @@ public class MainActivity extends Activity {
             pager.addView(prev); pager.addView(pageTv); pager.addView(next);
             root.addView(pager);
         }
-        setContentView(withNav(onlineScroll(root), 4));
+        setContentView(withNav(onlineScroll(root), 2));
     }
 
     /** Resolve vod_pic (relative / protocol-relative / @headers) onto an
@@ -9505,14 +11758,14 @@ public class MainActivity extends Activity {
         loadPoster(it, iv);
         card.addView(iv);
         TextView tt = tv(vod.name, T_SMALL, TXT);
-        tt.setMaxLines(1);
+        tt.setSingleLine(true); tt.setMaxLines(1);
         tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tt.setPadding(0, dp(4), 0, 0);
         card.addView(tt);
         String sub = (vod.year.isEmpty() ? "" : vod.year + " · ")
                 + (vod.remarks.isEmpty() ? vod.typeName : vod.remarks);
         TextView subTv = tv(sub, T_CAPTION, SUB);
-        subTv.setMaxLines(1);
+        subTv.setSingleLine(true); subTv.setMaxLines(1);
         subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         card.addView(subTv);
         card.setOnClickListener(v -> fetchOnlineDetail(s, vod));
@@ -9537,8 +11790,8 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 String body;
-                if (s.isPy()) {
-                    body = PySpider.call(this, s, "detail",
+                if (s.isLocalSpider()) {
+                    body = spiderCall(s, "detail",
                             "{\"id\":" + org.json.JSONObject.quote(vod.id) + "}");
                 } else {
                     body = httpGetText(Online.detailUrl(s, vod.id));
@@ -9617,11 +11870,8 @@ public class MainActivity extends Activity {
         page.addView(root);
         Online.Episode first = cur == null || cur.episodes.isEmpty()
                 ? null : cur.episodes.get(0);
-        String playLabel = continuing
-                ? "▶ 继续播放 " + lastEp.name + (pct >= 0 ? " " + pct + "%"
-                        : " " + fmtTime(lastPos))
-                : "▶ 立即播放" + (first != null && epCount > 1
-                        ? " · " + first.name : "");
+        String playLabel = Core.playButtonLabel(continuing,
+                !lines.isEmpty());
         int fillPct = continuing ? (pct >= 0 ? pct : 8) : -1;
         final Online.Line fLastLine = lastLine;
         final Online.Episode fLastEp = lastEp;
@@ -9687,10 +11937,18 @@ public class MainActivity extends Activity {
         }
         root.addView(resourceHeader(s.name));
         if (lines.isEmpty()) {
-            TextView none = tv("这个源没给出播放地址", T_BODY, SUB);
+            TextView none = tv("这个源没给出能用的播放地址", T_BODY, SUB);
             none.setGravity(Gravity.CENTER);
-            none.setPadding(0, dp(24), 0, dp(24));
+            none.setPadding(0, dp(24), 0, dp(12));
             root.addView(none);
+            Button agg = btnPrimary("去全部源聚合搜「"
+                    + Douban.searchKeyword(vod.name) + "」");
+            agg.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
+            agg.setOnClickListener(v -> showAggregateSearch(
+                    Douban.searchKeyword(vod.name),
+                    Online.parseSinglePy(prefs.getString(
+                            "online_single_py", "[]"))));
+            root.addView(agg);
         } else {
             List<Button> caps = new ArrayList<>();
             for (int i = 0; i < lines.size(); i++) {
@@ -9735,7 +11993,7 @@ public class MainActivity extends Activity {
         }
         page.addView(new View(this),
                 new LinearLayout.LayoutParams(-1, dp(36))); // nav clearance
-        setContentView(withNav(onlineScroll(page), 4));
+        setContentView(withNav(onlineScroll(page), 2));
         if (isTv()) {
             View playBtn = ((ViewGroup) actions).getChildAt(0);
             playBtn.post(() -> playBtn.requestFocus());
@@ -9780,20 +12038,20 @@ public class MainActivity extends Activity {
         }
         clearCrumbs();
         crumb("1 点播放 " + s.name + " " + ep.name);
-        if (s.isPy() && !Online.isDirectPlayable(ep.url)) {
-            toast("正在向 py 源要播放地址…");
+        if (s.isLocalSpider() && !Online.isDirectPlayable(ep.url)) {
+            toast("正在向 " + s.spiderKind() + " 源要播放地址…");
             int gen = ++onlineGen;
             pool.execute(() -> {
                 try {
                     crumb("2 playerContent 开始");
-                    String body = PySpider.call(this, s, "player",
+                    String body = spiderCall(s, "player",
                             "{\"flag\":" + org.json.JSONObject.quote(line.name)
                                     + ",\"id\":" + org.json.JSONObject.quote(ep.url) + "}");
                     crumb("3 playerContent 返回");
                     Online.PlayResult r = Online.parsePlayResult(body);
                     ui.post(() -> {
                         if (gen != onlineGen) return;
-                        if (r.url.isEmpty()) { onlineResolveFailed("py 源没给出播放地址，换条线路或换个源试"); return; }
+                        if (r.url.isEmpty()) { onlineResolveFailed(s.spiderKind() + " 源没给出播放地址，换条线路或换个源试"); return; }
                         resolveAndPlay(s, vod, line, ep, r);
                     });
                 } catch (Exception e) {
@@ -9830,16 +12088,27 @@ public class MainActivity extends Activity {
             resolveAndPlay(s, vod, line, ep, r);
             return;
         }
-        onlinePlayHeaders = null;
-        playOnlineDirect(s, vod, line, ep);
+        Online.PlayResult split = Online.splitUrlHeaders(ep.url);
+        onlinePlayHeaders = split.header.isEmpty() ? null : split.header;
+        if (!split.url.equals(ep.url)) {
+            Online.Episode real = new Online.Episode();
+            real.name = ep.name; real.url = split.url;
+            playOnlineDirect(s, vod, line, real);
+        } else playOnlineDirect(s, vod, line, ep);
     }
     /** Direct url plays now; otherwise walk the user config's parses
      *  (type1 JSON API, type0 web sniff), then sniff the page itself.
      *  No parse service is built in. */
     void resolveAndPlay(Online.Site s, Online.Vod vod, Online.Line line,
                         Online.Episode ep, Online.PlayResult r) {
-        crumb("4 解析判断 direct=" + Online.isDirectPlayable(r.url));
-        if (Online.isDirectPlayable(r.url)) {
+        crumb("4 解析判断 direct=" + Online.isDirectPlayable(r.url)
+                + " parse=" + r.parse);
+        List<Online.Parse> cands = Online.parseCandidates(onlineParses, line.name);
+        // parse=1: aggregate/page address, must go through parses
+        // first even if it looks direct (hard-playing it = CDN 400).
+        // No parses in config: direct url is the only shot, play it.
+        if (Online.isDirectPlayable(r.url)
+                && (!Online.needsParse(r) || cands.isEmpty())) {
             onlinePlayHeaders = r.header;
             Online.Episode real = new Online.Episode();
             real.name = ep.name; real.url = r.url;
@@ -9847,22 +12116,32 @@ public class MainActivity extends Activity {
             return;
         }
         crumb("4b 走解析/嗅探");
-        List<Online.Parse> cands = Online.parseCandidates(onlineParses, line.name);
         toast(cands.isEmpty() ? "正在嗅探播放地址…"
                 : "正在解析播放地址（" + cands.size() + " 个解析接口）…");
-        tryParse(s, vod, line, ep, r.url, cands, 0, ++onlineGen);
+        tryParse(s, vod, line, ep, r.url, r.header, cands, 0, ++onlineGen);
     }
     void tryParse(Online.Site s, Online.Vod vod, Online.Line line,
                   Online.Episode ep, String pageUrl,
+                  Map<String, String> srcHeaders,
                   List<Online.Parse> cands, int idx, int gen) {
         if (gen != onlineGen) return;
         if (idx >= cands.size()) {
+            // Parses all failed but the address itself is direct:
+            // play it with the source headers rather than sniffing
+            // a stream URL as a page.
+            if (Online.isDirectPlayable(pageUrl)) {
+                onlinePlayHeaders = srcHeaders;
+                Online.Episode real = new Online.Episode();
+                real.name = ep.name; real.url = pageUrl;
+                playOnlineDirect(s, vod, line, real);
+                return;
+            }
             // Last resort: sniff the original page.
             if (pageUrl.startsWith("http")) {
-                sniffUrl(pageUrl, null, gen, found -> {
+                sniffUrl(pageUrl, srcHeaders, gen, found -> {
                     if (gen != onlineGen) return;
                     if (found != null) {
-                        onlinePlayHeaders = null;
+                        onlinePlayHeaders = srcHeaders;
                         Online.Episode real = new Online.Episode();
                         real.name = ep.name; real.url = found;
                         playOnlineDirect(s, vod, line, real);
@@ -9877,28 +12156,33 @@ public class MainActivity extends Activity {
         if (p.type == 1) {
             pool.execute(() -> {
                 Online.PlayResult pr = null;
-                try { pr = Online.parseParseResponse(httpGetText(req)); }
+                try { pr = Online.parseParseResponse(httpGetText(req,
+                        Online.mergeHeaders(srcHeaders, p.header))); }
                 catch (Exception ignored) {}
                 final Online.PlayResult fr = pr;
                 ui.post(() -> {
                     if (gen != onlineGen) return;
                     if (fr != null && Online.isDirectPlayable(fr.url)) {
-                        onlinePlayHeaders = Online.mergeHeaders(p.header, fr.header);
+                        onlinePlayHeaders = Online.mergeHeaders(
+                                Online.mergeHeaders(srcHeaders, p.header),
+                                fr.header);
                         Online.Episode real = new Online.Episode();
                         real.name = ep.name; real.url = fr.url;
                         playOnlineDirect(s, vod, line, real);
-                    } else tryParse(s, vod, line, ep, pageUrl, cands, idx + 1, gen);
+                    } else tryParse(s, vod, line, ep, pageUrl, srcHeaders, cands, idx + 1, gen);
                 });
             });
         } else { // type 0: load parse page in WebView and sniff media
-            sniffUrl(req, p.header, gen, found -> {
+            Map<String, String> sniffHdrs =
+                    Online.mergeHeaders(srcHeaders, p.header);
+            sniffUrl(req, sniffHdrs, gen, found -> {
                 if (gen != onlineGen) return;
                 if (found != null) {
-                    onlinePlayHeaders = p.header.isEmpty() ? null : p.header;
+                    onlinePlayHeaders = sniffHdrs.isEmpty() ? null : sniffHdrs;
                     Online.Episode real = new Online.Episode();
                     real.name = ep.name; real.url = found;
                     playOnlineDirect(s, vod, line, real);
-                } else tryParse(s, vod, line, ep, pageUrl, cands, idx + 1, gen);
+                } else tryParse(s, vod, line, ep, pageUrl, srcHeaders, cands, idx + 1, gen);
             });
         }
     }

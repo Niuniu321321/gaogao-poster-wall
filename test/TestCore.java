@@ -1,6 +1,11 @@
 import com.niu.posterwall.Core;
+import com.niu.posterwall.Douban;
+import com.niu.posterwall.Tmdb;
+import com.niu.posterwall.JarCore;
+import com.niu.posterwall.JsCore;
 import com.niu.posterwall.Online;
 import com.niu.posterwall.PlayProxy;
+import com.niu.posterwall.Plugin;
 import com.niu.posterwall.PySpider;
 import java.io.*;
 import java.net.*;
@@ -386,6 +391,11 @@ public class TestCore {
                 && !Core.verifyPin("1234", "wxyz", ph), "pin salted hash verify");
         check(Core.shouldRelock(1000, false) && !Core.shouldRelock(0, false)
                 && !Core.shouldRelock(1000, true), "relock on return, not off biometric");
+        check(Core.shouldHideBackground(true, true)
+                && !Core.shouldHideBackground(true, false)
+                && !Core.shouldHideBackground(false, true)
+                && !Core.shouldHideBackground(false, false),
+                "background mask follows privacy lock");
         // v0.4.7 scan checkpoint: serialize / restore / invalidate
         Core.ScanCheckpoint scp = new Core.ScanCheckpoint();
         scp.startedAt = 123456L; scp.updatedAt = 234567L;
@@ -703,7 +713,7 @@ public class TestCore {
         List<Online.Site> sites = Online.parseTvBoxConfig(cfg);
         check(sites.size() == 4, "tvbox config site count");
         check(sites.get(0).supported() && sites.get(1).supported(), "type0/1 supported");
-        check(!sites.get(2).supported() && sites.get(3).supported() && sites.get(3).isPy(), "type3 py local, jar needs service");
+        check(sites.get(2).supported() && sites.get(2).isJar() && sites.get(3).supported() && sites.get(3).isPy(), "type3 py+jar local");
         check(sites.get(3).kindLabel().contains("py"), "py label");
         check(Online.listUrl(sites.get(0), "2", 3).contains("ac=videolist&t=2&pg=3"), "json list url");
         check(Online.searchUrl(sites.get(1), "电影", 1).contains("ac=list&wd="), "xml search url");
@@ -846,6 +856,53 @@ public class TestCore {
                 "parse response plain url");
         check(Online.parseParseResponse("{\"code\":404}").url.isEmpty(),
                 "parse response empty on failure");
+        // ---- v0.7.23 online 400 fixes ----
+        Online.PlayResult p400 = Online.parsePlayResult(
+                "{\"parse\":1,\"url\":\"https://agg.example.com/play?id=1\","
+                + "\"headers\":{\"Referer\":\"https://agg.example.com/\","
+                + "\"Cookie\":\"sid=9\",\"Host\":\"agg.example.com\"}}");
+        check(p400.parse == 1 && Online.needsParse(p400)
+                && "sid=9".equals(p400.header.get("Cookie"))
+                && "https://agg.example.com/".equals(p400.header.get("Referer"))
+                && !p400.header.containsKey("Host"),
+                "parse=1 headers plural, cookie kept, stale host dropped");
+        Online.PlayResult pJx = Online.parsePlayResult(
+                "{\"jx\":\"1\",\"url\":\"https://x/a.m3u8\","
+                + "\"header\":\"{\\\"User-Agent\\\":\\\"UA9\\\"}\"}");
+        check(Online.needsParse(pJx) && "UA9".equals(pJx.header.get("User-Agent")),
+                "jx flag + header json string");
+        Online.PlayResult pAt = Online.parsePlayResult(
+                "{\"parse\":0,\"url\":\"https://cdn.example.com/a.m3u8@"
+                + "{\\\"Referer\\\":\\\"https://r/\\\"}\"}");
+        check(pAt.url.equals("https://cdn.example.com/a.m3u8")
+                && "https://r/".equals(pAt.header.get("Referer")),
+                "play url @headers split");
+        Online.PlayResult pSplit = Online.splitUrlHeaders(
+                "https://cdn.example.com/b.mp4@{\"Cookie\":\"c=2\"}");
+        check(pSplit.url.endsWith("b.mp4")
+                && "c=2".equals(pSplit.header.get("Cookie")),
+                "episode url @headers split");
+        // ---- v0.7.23 source dispatch ----
+        Online.Site guazi = new Online.Site();
+        guazi.type = 3;
+        guazi.api = "https://cdn.jsdelivr.net/gh/Niuniu321321/tvbox@main/guazi.py";
+        check(guazi.isPy() && !guazi.isJs() && !guazi.isJar()
+                && guazi.spiderKind().equals("py"), "guazi.py dispatch py not jar");
+        Online.Site jsSite23 = new Online.Site();
+        jsSite23.type = 3; jsSite23.api = "https://x.example.com/cat.js?from=py";
+        check(jsSite23.isJs() && !jsSite23.isPy() && !jsSite23.isJar(), "cat.js dispatch js");
+        Online.Site jarSite23 = new Online.Site();
+        jarSite23.type = 3; jarSite23.api = "csp_AppV7Amns";
+        check(jarSite23.isJar() && !jarSite23.isPy() && !jarSite23.isJs(), "csp_ dispatch jar");
+        Online.Site svc = new Online.Site();
+        svc.type = 4; svc.api = "http://127.0.0.1:5757";
+        check(!svc.isLocalSpider() && svc.supported(), "type4 service not local spider");
+        List<Online.Site> singleJs = Online.parseSinglePy(
+                "[{\"name\":\"猫\",\"url\":\"https://x.example.com/a.js\"}]");
+        check(singleJs.size() == 1 && singleJs.get(0).isJs(), "single-added .js same dispatch");
+        check(!Online.needsParse(Online.parsePlayResult(
+                "{\"parse\":0,\"url\":\"https://x/a.m3u8\"}")),
+                "parse=0 direct no parse");
         // vod_pic resolution (v0.6.6)
         check(Online.resolvePic("https://img.example.com/a.jpg", "https://s.example.com/api")
                 .url.equals("https://img.example.com/a.jpg"), "pic absolute kept");
@@ -901,6 +958,376 @@ public class TestCore {
         check(mc.get(1)[1].equals("https://ghfast.top/https://github.com/a/b/releases/download/v1/x.apk"), "mirrors prefix");
         check(Core.mirrorCandidates("https://example.com/x.apk").size() == 1, "mirrors non-github");
         check(Core.mirrorCandidates("").isEmpty() && Core.mirrorCandidates(null).isEmpty(), "mirrors empty");
+        check("0".equals(Core.connSummary(0, 0, null)[0]), "conn none");
+        check("1".equals(Core.connSummary(2, 2, null)[0])
+                && Core.connSummary(2, 2, null)[1].contains("2/2"), "conn all ok");
+        check("2".equals(Core.connSummary(2, 1, "srcA")[0])
+                && Core.connSummary(2, 1, "srcA")[1].contains("srcA")
+                && Core.connSummary(2, 1, "srcA")[1].contains("CD2"), "conn partial");
+        check("2".equals(Core.connSummary(1, 0, null)[0]), "conn all bad");
+        check(Core.connSummary(2, 0, "srcA")[1].contains("127.0.0.1")
+                && Core.connSummary(2, 0, "srcA")[1].contains("\u5c40\u57df\u7f51\u540c WiFi"),
+                "conn wording local vs lan");
+        // quality badges / versions / health (v0.7.17)
+        check(Core.qualityBadges("Movie.2024.2160p.DV.HDR10+.mkv")
+                .equals(java.util.Arrays.asList("4K", "杜比视界", "HDR10+")), "badge 4k dv hdr10+");
+        check(Core.qualityBadges("片名 4K 杜比视界.mp4")
+                .equals(java.util.Arrays.asList("4K", "杜比视界")), "badge cn");
+        check(Core.qualityBadges("Movie.1080p.HDR.mkv")
+                .equals(java.util.Arrays.asList("HDR")), "badge hdr only");
+        check(Core.qualityBadges("Movie.DVDRip.720p.mkv").isEmpty(), "badge dvdrip no dv");
+        check(Core.qualityBadges("普通电影.mp4").isEmpty(), "badge none");
+        check(Core.qualityBadges(null).isEmpty(), "badge null");
+        check(Core.qualityLabel("a.2160p.mkv").equals("4K"), "quality label");
+        check(Core.versionScore("a.2160p.mkv", 100) > Core.versionScore("a.1080p.mkv", 999999),
+                "version 4k beats size");
+        check(Core.versionScore("a.mkv", 100) > Core.versionScore("a.iso", 999999),
+                "version playable beats iso");
+        java.util.List<String> vUrls = java.util.Arrays.asList("u1", "u2", "u3");
+        java.util.List<String> vFns = java.util.Arrays.asList(
+                "a.1080p.mkv", "a.2160p.DV.mkv", "a.720p.mkv");
+        java.util.List<Long> vSizes = java.util.Arrays.asList(9L, 1L, 9L);
+        check(Core.pickVersionIndex(vUrls, vFns, vSizes, "") == 1, "pick best version");
+        check(Core.pickVersionIndex(vUrls, vFns, vSizes, "u3") == 2, "pick remembered");
+        check(Core.pickVersionIndex(vUrls, vFns, vSizes, "gone") == 1, "pick remembered gone");
+        check(Core.pickVersionIndex(java.util.Collections.emptyList(), null, null, "") == -1,
+                "pick empty");
+        Core.Item h1 = new Core.Item(); h1.fileName = "a.mkv"; h1.nfoChecked = true;
+        Core.Item h2 = new Core.Item(); h2.fileName = "b.iso";
+        h2.posterUrl = "p"; h2.plot = "简介"; h2.nfoChecked = true;
+        Core.Item h3 = new Core.Item(); h3.fileName = "c.mkv"; h3.posterUrl = "p";
+        int[] hc = Core.healthCounts(java.util.Arrays.asList(h1, h2, h3));
+        check(hc[0] == 3 && hc[1] == 1 && hc[2] == 1 && hc[3] == 1, "health counts");
+        check(Core.healthFlags(h3) == 0, "health pending nfo not flagged");
+        // v0.7.18 JS spiders (QuickJS local runtime)
+        Online.Site jsSite = new Online.Site();
+        jsSite.type = 3; jsSite.api = "https://example.com/cat.js";
+        check(jsSite.isJs() && jsSite.supported()
+                && jsSite.kindLabel().contains("JS"), "type3 js local");
+        Online.Site jarSite = new Online.Site();
+        jarSite.type = 3; jarSite.api = "csp_XBPQ";
+        check(jarSite.supported() && jarSite.isJar() && jarSite.isLocalSpider()
+                && jarSite.kindLabel().contains("本地运行"), "jar unlocked local");
+        String[] spUrl = JarCore.parseSpiderUrl("https://x.com/spider.jar;md5;8e8021");
+        check(spUrl[0].equals("https://x.com/spider.jar") && spUrl[1].equals("8e8021"),
+                "spider url md5 split");
+        check(JarCore.parseSpiderUrl("https://x.com/s.jar")[1].isEmpty(),
+                "spider url plain");
+        check(JarCore.className("csp_Gulu").equals("com.github.catvod.spider.Gulu"),
+                "csp class name");
+        check(JarCore.looksLikeJarApi("csp_Gulu")
+                && JarCore.looksLikeJarApi("com.example.Spider")
+                && !JarCore.looksLikeJarApi("https://x.com/a.py"), "jar api shape");
+        java.util.List<Online.Site> cfgSites = Online.parseTvBoxConfig(
+                "{\"spider\":\"https://x.com/spider.jar;md5;abc\",\"sites\":["
+                + "{\"key\":\"a\",\"name\":\"A\",\"type\":3,\"api\":\"csp_Gulu\","
+                + "\"ext\":{\"token\":\"t1\",\"n\":2}},"
+                + "{\"key\":\"b\",\"name\":\"B\",\"type\":3,\"api\":\"csp_X\","
+                + "\"jar\":\"https://y.com/own.jar\",\"ext\":\"plain\"}]}");
+        check(cfgSites.size() == 2
+                && cfgSites.get(0).jar.equals("https://x.com/spider.jar;md5;abc")
+                && cfgSites.get(0).ext.contains("\"token\":\"t1\"")
+                && cfgSites.get(1).jar.equals("https://y.com/own.jar")
+                && cfgSites.get(1).ext.equals("plain"),
+                "config root spider + ext object serialised");
+        String mergedHome = JarCore.mergeHome(
+                "{\"class\":[{\"type_id\":\"1\",\"type_name\":\"电影\"}],\"list\":[]}",
+                "{\"list\":[{\"vod_id\":\"9\",\"vod_name\":\"片\"}]}");
+        check(mergedHome.contains("电影") && mergedHome.contains("片"), "merge home vod list");
+        check(JarCore.extToString(null).isEmpty()
+                && JarCore.extToString("x").equals("x"), "ext to string");
+        String transformed = JsCore.transform(
+                "import {_, load} from 'assets://js/lib/cat.js';\n"
+                + "let spider = { home: async () => ({}) };\n"
+                + "export default __jsEvalReturn(spider);");
+        check(!transformed.contains("import") && transformed.contains("globalThis.__spider"),
+                "js transform strips import captures default");
+        String ruleT = JsCore.transform("var rule = { title: 'x' };");
+        check(ruleT.contains("__drpySpider(rule)"), "js transform drpy fallback");
+        check(JsCore.looksLikeSpider("export default {}")
+                && JsCore.looksLikeSpider("var rule = {}")
+                && !JsCore.looksLikeSpider("hello"), "looksLikeSpider");
+        check(JsCore.harness("category", "{\"tid\":\"1\",\"pg\":2}", "ext'x")
+                .contains("sp.category"), "js harness category");
+        check(Online.pyNameFromUrl("https://x.com/%E7%8C%AB%E6%BA%90.js").length() > 0,
+                "single js name from url");
+
+        // v0.7.20 multi-config
+        java.util.List<Online.ConfigEntry> cfgs =
+                Online.parseConfigs("", "https://x.com/tvbox-ok.json");
+        check(cfgs.size() == 1 && cfgs.get(0).name.equals("x.com/tvbox-ok"),
+                "legacy single config migrates");
+        check(Online.upsertConfig(cfgs, "龙哥", "https://lg.example/api.json") == 1
+                && cfgs.size() == 2, "add second config");
+        check(Online.upsertConfig(cfgs, "我的", "https://x.com/tvbox-ok.json") == 0
+                && cfgs.size() == 2 && cfgs.get(0).name.equals("我的"),
+                "same url upsert renames no dup");
+        String ser = Online.serializeConfigs(cfgs);
+        java.util.List<Online.ConfigEntry> back = Online.parseConfigs(ser, "");
+        check(back.size() == 2 && back.get(1).name.equals("龙哥")
+                && back.get(1).url.equals("https://lg.example/api.json"),
+                "configs serialize roundtrip");
+        check(Online.currentConfig(back, "https://lg.example/api.json").name.equals("龙哥")
+                && Online.currentConfig(back, "https://gone.example/x.json").name.equals("我的")
+                && Online.currentConfig(new java.util.ArrayList<>(), "x") == null,
+                "current config fallback");
+        check(Online.upsertConfig(cfgs, "", "notaurl") == -1
+                && Online.configNameFromUrl("http://192.168.1.5:5757/config/1")
+                        .equals("192.168.1.5:5757/1"), "config url validation + name");
+        java.util.List<Online.ConfigEntry> esc = new java.util.ArrayList<>();
+        Online.upsertConfig(esc, "a\"b\\c", "https://e.com/a.json");
+        check(Online.parseConfigs(Online.serializeConfigs(esc), "")
+                .get(0).name.equals("a\"b\\c"), "config name escaping roundtrip");
+
+        check(Core.ratingValue("8.4") == 8.4 && Core.ratingValue("") == 0
+                && Core.ratingValue("abc") == 0 && Core.ratingValue("11") == 0,
+                "rating value parse");
+        check(Core.rankScore("8.0", "2024") > Core.rankScore("8.0", "2000")
+                && Core.rankScore("", "2024") == 0, "rank score year tiebreak");
+        // ---- plugin architecture phase 1 (v0.7.21) ----
+        Plugin.Registry reg = Plugin.builtinRegistry("0.7.21");
+        check(reg.plugins().size() == 5
+                && reg.plugins().get(0).id.equals(Plugin.ID_LIBRARY)
+                && reg.get(Plugin.ID_PY).canDisable()
+                && !reg.get(Plugin.ID_LIBRARY).canDisable()
+                && !reg.get(Plugin.ID_ONLINE).canDisable(),
+                "builtin registry: 5 layers, core cannot disable");
+        check(reg.entries(Plugin.ENTRY_RUNTIME).size() == 3
+                && reg.entries(Plugin.ENTRY_NAV).size() == 2
+                && reg.entries(Plugin.ENTRY_RUNTIME).get(0).entryId
+                        .equals("runtime-python.runtime"),
+                "entry registration prefixed + ordered");
+        Plugin.Manifest dup = Plugin.parseManifest(
+                "{\"id\":\"runtime-python\",\"name\":\"x\",\"version\":\"1\","
+                + "\"builtin\":true}");
+        check(!reg.register(dup).isEmpty(), "duplicate plugin id refused");
+        check(Plugin.compatError(reg.get(Plugin.ID_JS), Plugin.HOST_API,
+                "armeabi-v7a", 26).isEmpty(),
+                "builtin runtime compat on 32-bit TV");
+        String sha = "a".repeat(64);
+        Plugin.Manifest ext = Plugin.parseManifest(
+                "{\"id\":\"demo-ext\",\"name\":\"演示\",\"version\":\"1.2\","
+                + "\"versionCode\":3,\"minHostApi\":2,\"abi\":\"arm64-v8a\","
+                + "\"url\":\"https://e.com/p.zip\",\"sha256\":\"" + sha + "\"}");
+        check(Plugin.compatError(ext, 1, "arm64-v8a", 34).contains("宿主 API"),
+                "minHostApi refusal");
+        check(Plugin.compatError(ext, 2, "armeabi-v7a", 34).contains("装不上"),
+                "abi refusal on 32-bit");
+        check(Plugin.compatError(ext, 2, "arm64-v8a", 34).isEmpty(),
+                "external manifest compatible");
+        Plugin.Manifest badSha = Plugin.parseManifest(
+                "{\"id\":\"bad\",\"name\":\"b\",\"version\":\"1\","
+                + "\"url\":\"https://e.com/p.zip\",\"sha256\":\"xyz\"}");
+        check(Plugin.validateManifest(badSha).contains("sha256"),
+                "external sha256 required");
+        java.util.List<String> skipped = new java.util.ArrayList<>();
+        java.util.List<Plugin.Manifest> cat = Plugin.parseCatalog(
+                "{\"schemaVersion\":1,\"name\":\"m\",\"entries\":["
+                + "{\"id\":\"demo-ext\",\"name\":\"演示\",\"kind\":\"plugin\","
+                + "\"versions\":["
+                + "{\"version\":\"1.0\",\"versionCode\":1,\"abi\":\"all\","
+                + "\"url\":\"https://e.com/1.zip\",\"size\":10,\"sha256\":\"" + sha + "\"},"
+                + "{\"version\":\"2.0\",\"versionCode\":2,\"abi\":\"arm64-v8a\","
+                + "\"url\":\"https://e.com/2.zip\",\"size\":10,\"sha256\":\"" + sha + "\","
+                + "\"minHostApi\":9}]},"
+                + "{\"id\":\"old\",\"name\":\"旧\",\"kind\":\"plugin\",\"versions\":["
+                + "{\"version\":\"1.0\",\"versionCode\":1,\"abi\":\"x86\","
+                + "\"url\":\"https://e.com/o.zip\",\"size\":10,\"sha256\":\"" + sha + "\"}]}]}",
+                1, "armeabi-v7a", 26, skipped);
+        check(cat.size() == 1 && cat.get(0).version.equals("1.0")
+                && skipped.size() == 1,
+                "catalog picks newest compatible, skips bad entry");
+        check(Plugin.parseCatalog("{\"schemaVersion\":2,\"entries\":[]}",
+                1, "arm64-v8a", 34, skipped).isEmpty(),
+                "catalog schema gate");
+        // runtime gating locks only its own source kind
+        Online.Site pySite = new Online.Site();
+        pySite.type = 3; pySite.api = "https://e.com/a.py";
+        Online.Site jsSite2 = new Online.Site();
+        jsSite2.type = 3; jsSite2.api = "https://e.com/a.js";
+        Plugin.setRuntimeEnabled(Plugin.ID_PY, false);
+        check(!pySite.supported() && pySite.kindLabel().contains("已停用")
+                && jsSite2.supported(), "disabled runtime locks its kind only");
+        Plugin.setRuntimeEnabled(Plugin.ID_PY, true);
+        check(pySite.supported(), "re-enabled runtime unlocks");
+
+        // v0.7.24 black screen / volume / downgrade
+        check(Core.restoredVolume(0, 9, 15) == 9, "volume restores saved");
+        check(Core.restoredVolume(0, 0, 15) == 7, "volume never muted default");
+        check(Core.restoredVolume(5, 9, 15) == 5, "volume keeps current");
+        check(Core.blackScreenVerdict(false, true, false, 7000, 5000, false) == 1,
+                "black verdict recover");
+        check(Core.blackScreenVerdict(false, true, false, 13000, 9000, true) == 2,
+                "black verdict switch");
+        check(Core.blackScreenVerdict(true, true, false, 13000, 9000, true) == 0,
+                "first frame ok");
+        check(Core.blackScreenVerdict(false, true, true, 13000, 9000, true) == 2,
+                "buffering not black");
+        check(Core.codecLabel("video/hevc", 2, 6).contains("10bit"),
+                "hevc10 label");
+        check(Core.codecLabel("video/dolby-vision", -1, -1).contains("杜比"),
+                "dv label");
+        check(Core.trackScore("video/avc", 1920, 1080)
+                > Core.trackScore("video/dolby-vision", 3840, 2160),
+                "track prefers avc1080 over dv4k");
+        check(Core.trackScore("audio/mp4a-latm", 0, 0)
+                > Core.trackScore("audio/vnd.dts", 0, 0), "aac over dts");
+        String master = "#EXTM3U\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=20000000,RESOLUTION=3840x2160,CODECS=\"hvc1.2.4\".toString()\n4k.m3u8\n";
+        // build master without quote tricks
+        master = "#EXTM3U\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=20000000,RESOLUTION=3840x2160,CODECS=hvc1\n4k.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=avc1\n1080.m3u8\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480,CODECS=avc1\n480.m3u8\n";
+        String dg = PlayProxy.downgradePlaylist(master,
+                "https://cdn.example.com/v/master.m3u8", 9999);
+        check(dg.contains("1080.m3u8") && !dg.contains("4k.m3u8"),
+                "hls downgrade picks 1080 avc");
+        check(Core.diagLine("HEVC 10bit", 3840, 2160, "c2.qti.hevc.decoder",
+                "AAC", 2400, 1080, false).contains("未出首帧"), "diag line");
+
+        // v0.7.25 PackageInstaller session install
+        check(Core.installStatusAction(-1) == 0, "pending user action");
+        check(Core.installStatusAction(0) == 1, "install success");
+        check(Core.installStatusAction(2) == 2, "install aborted");
+        check(Core.installStatusText(2, "").contains("重试安装"), "abort keeps retry");
+        check(Core.installStatusText(6, null).contains("空间"), "storage text");
+        check(Core.installStatusText(99, "x").contains("99"), "unknown status text");
+        check(Core.installErrorText("提交会话", "SecurityException", "denied")
+                .contains("提交会话"), "install error stage");
+        check(Core.installErrorText("写入安装包", "IOException", null)
+                .contains("重试安装"), "install error retry");
+        check(Core.reuseDownloadedApk(40880447, 40880447), "reuse exact size");
+        check(!Core.reuseDownloadedApk(100, 40880447), "no reuse truncated");
+        check(Core.reuseDownloadedApk(40880447, 0), "reuse unknown size");
+        check(!Core.reuseDownloadedApk(0, 0), "no reuse empty");
+
+        // v0.7.26 Douban charts: 热播/Top250/榜单豆瓣, 片库本地
+        check(Douban.isChartMode(0) && Douban.isChartMode(2)
+                && Douban.isChartMode(3) && !Douban.isChartMode(1),
+                "chart modes douban, library local");
+        check(Douban.sectionsFor(0).size() == 2
+                && Douban.sectionsFor(2).get(0).collection.equals("movie_top250")
+                && Douban.sectionsFor(2).get(0).count == 250
+                && Douban.sectionsFor(3).get(0).collection.equals("movie_weekly_best"),
+                "chart sections");
+        String hot = "{\"ok\":true,\"total\":250,\"items\":["
+            + "{\"id\":\"1292052\",\"title\":\"肖申克的救赎\",\"year\":\"\","
+            + "\"poster\":\"https://img3.doubanio.com/p.jpg\",\"type\":\"movie\","
+            + "\"rating\":{\"value\":9.7},"
+            + "\"cardSubtitle\":\"1994 / 美国 / 剧情\"},"
+            + "{\"id\":\"2\",\"title\":\"峡湾\",\"year\":\"2026\",\"poster\":\"\","
+            + "\"rating\":{\"value\":8},\"cardSubtitle\":\"2026 / 挪威\"}]}";
+        List<Douban.Entry> es2 = Douban.parseHot(hot, "豆瓣 Top250");
+        check(es2.size() == 2 && es2.get(0).year.equals("1994")
+                && es2.get(0).rating == 9.7 && es2.get(0).rank == 1
+                && es2.get(1).rank == 2, "parse hot year from subtitle");
+        // v0.7.27 TMDB charts parse + url
+        List<Douban.Entry> tm = Tmdb.parse("{\"results\":[{\"id\":1,\"title\":\"片\",\"release_date\":\"2024-01-01\",\"poster_path\":\"/a.jpg\",\"vote_average\":8.5}]}", "热门电影");
+        check(tm.size() == 1 && tm.get(0).year.equals("2024")
+                && tm.get(0).poster.endsWith("/w500/a.jpg"), "tmdb parse");
+        check(Tmdb.url("", Tmdb.sectionsFor(0).get(0), 1, "abc")
+                .contains("api_key=abc"), "tmdb api_key url");
+        check(!Tmdb.url("", Tmdb.sectionsFor(0).get(0), 1, "a.b.c")
+                .contains("api_key"), "tmdb bearer url");
+        check(Douban.parseHot("not json", "x").isEmpty()
+                && Douban.parseHot("{\"items\":[]}", "x").isEmpty(),
+                "parse hot empty safe");
+        List<Douban.Entry> mergedChart = Douban.merge(Arrays.asList(es2, es2));
+        check(mergedChart.size() == 2, "merge dedupe by id");
+        Core.Item local1 = new Core.Item();
+        local1.title = "肖申克的救赎"; local1.year = "1994";
+        Core.Item local2 = new Core.Item();
+        local2.title = "峡湾"; local2.year = "1999";
+        check(Douban.matchLocal(es2.get(0), Arrays.asList(local2, local1)) == local1,
+                "match local exact+year");
+        check(Douban.matchLocal(es2.get(1), Arrays.asList(local2)) == null,
+                "match local year veto remake");
+        Core.Item ci = Douban.toItem(es2.get(0));
+        check(ci.rating.equals("9.7") && ci.posterReferer.contains("douban")
+                && ci.videoUrl.startsWith("douban://"), "chart item fields");
+        check(ci.srcId.equals("chart-douban")
+                && Tmdb.toItem(tm.get(0)).srcId.equals("chart-tmdb"),
+                "chart srcId for referer/no-auth");
+        check(Tmdb.cleanToken(" Bearer a.b.c\n").equals("a.b.c")
+                && Tmdb.cleanToken(" abc ").equals("abc")
+                && Tmdb.isLongToken("a.b.c") && !Tmdb.isLongToken("abc"),
+                "tmdb clean token");
+        check(Douban.parseSubjectPoster(
+                "{\"poster\":\"https://img9.doubanio.com/p.webp\"}")
+                .endsWith("p.webp")
+                && Douban.subjectUrl("38643086").contains("subject?id=38643086"),
+                "douban subject poster backfill");
+
+        // v0.7.28 player clock + resolution badge
+        check(Core.clockLabel(9000).equals("00:09")
+                && Core.clockLabel(140000).equals("02:20")
+                && Core.clockLabel(3723000).equals("1:02:03")
+                && Core.clockLabel(-5).equals("00:00"), "clock label");
+        check(Core.resolutionBadge(1280, 720).equals("720")
+                && Core.resolutionBadge(3840, 2160).equals("4K")
+                && Core.resolutionBadge(0, 0).isEmpty(), "resolution badge");
+
+
+        // v0.7.31 chart fake source / aggregate-in-detail fixes
+        check(Douban.searchKeyword("八仙！").equals("八仙")
+                && Douban.searchKeyword("八仙!？").equals("八仙")
+                && Douban.searchKeyword("肖申克的救赎").equals("肖申克的救赎")
+                && Douban.searchKeyword("！！").equals("！！"),
+                "chart search keyword strips trailing punct");
+        List<Online.Line> fake = Online.parsePlayLines("豆瓣",
+                "详情$https://example.com/detail");
+        check(fake.isEmpty(), "douban fake line/episode dropped");
+        List<Online.Line> mixed = Online.parsePlayLines("豆瓣$$$正片",
+                "详情$https://example.com/d$$$第1集$https://example.com/1.m3u8#详情$https://example.com/x");
+        check(mixed.size() == 1 && mixed.get(0).name.equals("正片")
+                && mixed.get(0).episodes.size() == 1,
+                "fake episodes filtered, real line kept");
+        check(Online.isFakeEpisode("TMDB", "第1集")
+                && Online.isFakeEpisode("线路1", "详情")
+                && !Online.isFakeEpisode("正片", "第1集"),
+                "fake episode predicate");
+        check(Douban.isChartItem(ci) && !Douban.isChartItem(local1),
+                "chart item predicate");
+        check(Core.playButtonLabel(true, true).equals("▶ 继续播放")
+                && Core.playButtonLabel(false, true).equals("▶ 立即播放")
+                && Core.playButtonLabel(false, false).equals("正在查找资源…"),
+                "play button label no episode/pct appended");
+        check(Douban.hiResPoster(
+                "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p1.jpg")
+                .contains("l_ratio_poster")
+                && Douban.hiResPoster(
+                "https://img3.doubanio.com/view/photo/s/public/p1.jpg")
+                .contains("/view/photo/l/")
+                && Douban.hiResPoster("https://image.tmdb.org/t/p/w500/a.jpg")
+                .contains("/t/p/w780/")
+                && Douban.hiResPoster("http://192.168.1.2/poster.jpg")
+                .equals("http://192.168.1.2/poster.jpg"),
+                "hero poster hi-res upgrade");
+        // v0.7.31 catpaw interface + disguised config recognition
+        check(Online.isCatPawInterface(
+                "https://9280.kstore.vip/cat/index.js.md5")
+                && Online.isCatPawInterface(
+                "https://raw.githubusercontent.com/x/y/main/index.js")
+                && !Online.isCatPawInterface(
+                "https://9763.kstore.vip/aowu.json")
+                && !Online.isCatPawInterface(
+                "https://example.com/spider/guazi.js"),
+                "catpaw interface recognition");
+        String pngCfg = "\uFFFD\uFFFD\uFFFD\uFFFD \r\n\u001A\n"
+                + "IHDR....IEND...."
+                + "{\"sites\":[{\"key\":\"a\",\"name\":\"源A\",\"type\":1,"
+                + "\"api\":\"https://example.com/api\"}],\"parses\":[]}";
+        check(Online.parseTvBoxConfig(pngCfg).size() == 1,
+                "png-disguised config json dug out");
+        check(Online.configBodyKind("<html><body>官网</body></html>")
+                .equals("html")
+                && Online.configErrorText("嗷呜", "<html>官网</html>")
+                .contains("网页")
+                && Online.configErrorText("x", "exports.start = () => {}")
+                .contains("猫源接口"),
+                "config error human text");
+
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

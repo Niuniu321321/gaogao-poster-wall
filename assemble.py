@@ -24,12 +24,19 @@ import zipfile
 ROOT = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.expanduser("~/workspace/tools")
 CQ = os.environ.get("CHAQUOPY_DIR", os.path.join(TOOLS, "chaquopy"))
+# QuickJS wrapper (wang.harlon.quickjs 2.1.0, Apache-2.0) for JS
+# spiders: wrapper-java jar + wrapper-android classes.jar + per-ABI
+# libquickjs-android-wrapper.so, downloaded once from Maven Central.
+QJ = os.environ.get("QUICKJS_DIR", os.path.join(TOOLS, "quickjs"))
+# Gson + Jsoup (Apache-2.0 / MIT) for jar spiders: the spider jar
+# from the user's config references them but does not bundle them.
+JS_ = os.environ.get("JARSPIDER_DIR", os.path.join(TOOLS, "jarspider"))
 JDK = os.path.join(TOOLS, "jdk")
 SDK = os.path.join(TOOLS, "android-sdk")
 BT = os.path.join(SDK, "build-tools/34.0.0")
 ANDROID_JAR = os.path.join(SDK, "platforms/android-34/android.jar")
 OUT = os.environ.get("OUT", os.path.join(
-    ROOT, "gaogao-poster-wall-v0.7.14.apk"))
+    ROOT, "gaogao-poster-wall-v0.7.26.apk"))
 ABIS = ["arm64-v8a", "armeabi-v7a"]
 BOOTSTRAP_NATIVE = ["_bz2.so", "_ctypes.so", "_datetime.so", "_lzma.so",
                     "_random.so", "_sha512.so", "_struct.so", "binascii.so",
@@ -165,9 +172,19 @@ def main():
     for base, _dirs, files in os.walk(os.path.join(ROOT, "src")):
         java_files += [os.path.join(base, f) for f in files
                        if f.endswith(".java")]
+    qj_jars = [os.path.join(QJ, "wrapper-java-2.1.0.jar"),
+               os.path.join(QJ, "wrapper-android-classes.jar"),
+               os.path.join(JS_, "gson-2.10.1.jar"),
+               os.path.join(JS_, "jsoup-1.17.2.jar"),
+               # OkHttp 3.12 + Okio (Apache-2.0): spider shells
+               # (嗷呜 Amns) download their real jar via OkHttp.
+               os.path.join(JS_, "okhttp-3.12.13.jar"),
+               os.path.join(JS_, "okio-1.17.2.jar")]
+    for jar in qj_jars:
+        assert os.path.exists(jar), f"missing {jar} (download from Maven Central)"
     cp = ":".join([ANDROID_JAR,
                    os.path.join(CQ, "chaquopy_java-16.0.0.jar"),
-                   os.path.join(CQ, "annotations.jar")])
+                   os.path.join(CQ, "annotations.jar")] + qj_jars)
     run(os.path.join(JDK, "bin/javac"), "-encoding", "UTF-8",
         "-source", "8", "-target", "8", "-cp", cp,
         "-d", os.path.join(build, "classes"), *java_files)
@@ -180,7 +197,7 @@ def main():
         "--lib", ANDROID_JAR, "--min-api", "26",
         "--output", os.path.join(build, "dex"),
         *(class_files + [os.path.join(CQ, "chaquopy_java-16.0.0.jar"),
-                         os.path.join(CQ, "annotations.jar")]))
+                         os.path.join(CQ, "annotations.jar")] + qj_jars))
 
     # ---- Resources + pack ----
     run(os.path.join(BT, "aapt2"), "compile", "--dir",
@@ -201,10 +218,19 @@ def main():
                 p = os.path.join(base, f)
                 rel = "assets/chaquopy/" + os.path.relpath(p, asset_dir)
                 z.write(p, rel, compress_type=zipfile.ZIP_STORED)
+        # JS spider shim asset
+        shim = os.path.join(ROOT, "assets/js/gaogao-shim.js")
+        assert os.path.exists(shim), "missing assets/js/gaogao-shim.js"
+        z.write(shim, "assets/js/gaogao-shim.js",
+                compress_type=zipfile.ZIP_STORED)
         for abi in ABIS:
             for f in sorted(os.listdir(os.path.join(lib_dir, abi))):
                 z.write(os.path.join(lib_dir, abi, f), f"lib/{abi}/{f}",
                         compress_type=zipfile.ZIP_STORED)
+            qj_so = os.path.join(QJ, abi, "libquickjs-android-wrapper.so")
+            assert os.path.exists(qj_so), f"missing {qj_so} for {abi}"
+            z.write(qj_so, f"lib/{abi}/libquickjs-android-wrapper.so",
+                    compress_type=zipfile.ZIP_STORED)
     aligned = os.path.join(build, "aligned.apk")
     run(os.path.join(BT, "zipalign"), "-f", "-p", "4", unsigned, aligned)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

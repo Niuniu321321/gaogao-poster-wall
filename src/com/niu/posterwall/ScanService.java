@@ -160,7 +160,23 @@ public class ScanService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    // v0.7.15: with privacy lock + background masking on, the
+    // notification shade / lock screen must not reveal library
+    // details either: generic text + secret visibility.
+    static boolean hideNotif(Context ctx) {
+        try {
+            android.content.SharedPreferences p =
+                    ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE);
+            return Core.shouldHideBackground(
+                    p.getBoolean("pinOn", false)
+                            && !p.getString("pinHash", "").isEmpty(),
+                    p.getBoolean("hideBg", true));
+        } catch (Throwable t) { return false; }
+    }
+
     private Notification buildProgress(String status) {
+        boolean hide = hideNotif(this);
+        if (hide) status = "正在扫库，打开应用查看进度";
         Intent stop = new Intent(this, ScanService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, 1, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -176,10 +192,14 @@ public class ScanService extends Service {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_PROGRESS)
+                .setVisibility(hide ? Notification.VISIBILITY_SECRET
+                        : Notification.VISIBILITY_PRIVATE)
                 .build();
     }
 
     private static Notification buildDone(Context ctx, String text) {
+        boolean hide = hideNotif(ctx);
+        if (hide) text = "扫库结束，打开应用查看";
         Intent open = new Intent(ctx, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -195,6 +215,8 @@ public class ScanService extends Service {
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
+                .setVisibility(hide ? Notification.VISIBILITY_SECRET
+                        : Notification.VISIBILITY_PRIVATE)
                 .build();
     }
 

@@ -34,6 +34,10 @@ public class PlayProxy {
     private static int port = -1;
     private static volatile Map<String, String> headers = new LinkedHashMap<>();
     static volatile int lastStatus = 0;
+    static volatile boolean downgrade = false; // v0.7.24 black-screen HLS downgrade
+    static volatile String lastVariant = "";
+    static volatile boolean lastWasPlaylist = false;
+    static volatile int lastVariantCount = 0;
     static volatile String lastHost = "";
     private static final ExecutorService POOL = Executors.newCachedThreadPool();
     // Small segment cache: MediaPlayer re-requests segments on seek /
@@ -45,7 +49,13 @@ public class PlayProxy {
 
     /** Wrap an online play URL; returns proxy URL (or original on failure). */
     public static synchronized String wrap(String url, Map<String, String> hdrs) {
+        return wrap(url, hdrs, false);
+    }
+    public static synchronized String wrap(String url, Map<String, String> hdrs,
+            boolean downgradeMode) {
         try {
+            downgrade = downgradeMode; lastVariant = "";
+            lastWasPlaylist = false; lastVariantCount = 0;
             headers = hdrs == null ? new LinkedHashMap<>() : new LinkedHashMap<>(hdrs);
             lastStatus = 0; lastHost = hostOf(url);
             ensureServer();
@@ -131,6 +141,7 @@ public class PlayProxy {
         lastHost = hostOf(target);
         String ctype = c.getContentType();
         boolean playlist = isPlaylist(target, ctype);
+        if (playlist) lastWasPlaylist = true;
         if (code >= 400) {
             writeHead(out, code, "text/plain", 0, null);
             return;
@@ -139,7 +150,9 @@ public class PlayProxy {
         if (playlist) {
             String text = readAll(in);
             String base = c.getURL().toString();
-            String rewritten = rewritePlaylist(text, base, port);
+            String rewritten = downgrade
+                    ? downgradePlaylist(text, base, port)
+                    : rewritePlaylist(text, base, port);
             byte[] body = rewritten.getBytes(StandardCharsets.UTF_8);
             writeHead(out, 200, "application/vnd.apple.mpegurl", body.length, null);
             out.write(body);
@@ -215,6 +228,67 @@ public class PlayProxy {
         return sb.toString();
     }
 
+    /** Master playlist -> single downgraded variant (<=1080p, avc
+     *  preferred, else lowest bandwidth). Non-master: plain rewrite. */
+    public static String downgradePlaylist(String text, String baseUrl,
+            int proxyPort) {
+        if (text == null || !text.contains("#EXT-X-STREAM-INF"))
+            return rewritePlaylist(text, baseUrl, proxyPort);
+        String[] lines = text.split("\n", -1);
+        int variantCount = 0;
+        for (String l : lines)
+            if (l.trim().startsWith("#EXT-X-STREAM-INF")) variantCount++;
+        lastVariantCount = variantCount;
+        String bestTag = null, bestUri = null; int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (!line.startsWith("#EXT-X-STREAM-INF")) continue;
+            String uri = null;
+            for (int j = i + 1; j < lines.length; j++) {
+                String n = lines[j].trim();
+                if (n.isEmpty()) continue;
+                if (!n.startsWith("#")) uri = n;
+                break;
+            }
+            if (uri == null) continue;
+            int score = variantScore(line);
+            if (score > bestScore) { bestScore = score; bestTag = line; bestUri = uri; }
+        }
+        if (bestUri == null) return rewritePlaylist(text, baseUrl, proxyPort);
+        lastVariant = bestTag;
+        StringBuilder sb = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n");
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.startsWith("#EXT-X-MEDIA")) {
+                Matcher m = URI_ATTR.matcher(line);
+                StringBuffer buf = new StringBuffer();
+                while (m.find()) m.appendReplacement(buf,
+                    Matcher.quoteReplacement("URI=\"" + proxyUrl(
+                        absolutize(baseUrl, m.group(1)), proxyPort) + "\""));
+                m.appendTail(buf); sb.append(buf).append('\n');
+            }
+        }
+        sb.append(bestTag).append('\n');
+        sb.append(proxyUrl(absolutize(baseUrl, bestUri), proxyPort)).append('\n');
+        return sb.toString();
+    }
+    static int variantScore(String tag) {
+        String t = tag.toLowerCase(java.util.Locale.ROOT);
+        int h = 0;
+        Matcher rm = Pattern.compile("resolution=\\d+x(\\d+)").matcher(t);
+        if (rm.find()) try { h = Integer.parseInt(rm.group(1)); } catch (Exception ignored) {}
+        long bw = 0;
+        Matcher bm = Pattern.compile("bandwidth=(\\d+)").matcher(t);
+        if (bm.find()) try { bw = Long.parseLong(bm.group(1)); } catch (Exception ignored) {}
+        int s = 0;
+        if (t.contains("avc1") || t.contains("h264")) s += 400;
+        else if (t.contains("hvc1") || t.contains("hev1")) s += 200;
+        if (t.contains("dvh") || t.contains("dolby")) s -= 600;
+        if (h > 0 && h <= 1080) s += 300 - Math.abs(1080 - h) / 10;
+        else if (h > 1080) s -= (h - 1080) / 10;
+        s -= (int) Math.min(100, bw / 200000);
+        return s;
+    }
     static String absolutize(String base, String ref) {
         try { return new URL(new URL(base), ref).toString(); }
         catch (Exception e) { return ref; }

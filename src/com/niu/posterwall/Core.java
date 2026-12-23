@@ -892,6 +892,11 @@ public class Core {
     public static boolean shouldRelock(long backgroundAt, boolean bioPromptActive) {
         return backgroundAt > 0 && !bioPromptActive;
     }
+    /** Background masking follows the privacy lock: only when the
+     *  lock is on and the user has not switched masking off. */
+    public static boolean shouldHideBackground(boolean pinOn, boolean hideBgPref) {
+        return pinOn && hideBgPref;
+    }
     public static boolean validPin(String pin) {
         return pin != null && pin.matches("\\d{4,6}");
     }
@@ -1246,6 +1251,110 @@ public class Core {
         return null;
     }
 
+
+    /** Entry connectivity summary (v0.7.16): pure, desktop-tested.
+     *  Returns {state, text}; state 0=no source, 1=all ok, 2=some/all bad. */
+    public static String[] connSummary(int total, int okCount, String firstBad) {
+        if (total <= 0) return new String[]{"0", "\u25cb \u8fd8\u6ca1\u6709\u53ef\u7528\u7247\u6e90\uff0c\u53bb\u300c\u7247\u6e90\u300d\u9875\u6dfb\u52a0\u540e\u518d\u6d4b"};
+        if (okCount >= total) return new String[]{"1",
+                "\u25cf \u7247\u6e90\u8fde\u901a\uff08" + okCount + "/" + total + "\uff09"};
+        String bad = firstBad == null || firstBad.isEmpty() ? "" : "\uff1a" + firstBad;
+        return new String[]{"2", "\u25cf \u7247\u6e90\u4e0d\u901a\uff08" + okCount + "/" + total + "\uff09" + bad
+                + " \u00b7 \u786e\u8ba4 CD2 \u5df2\u5f00\uff08\u672c\u673a 127.0.0.1\uff0c\u5c40\u57df\u7f51\u540c WiFi\uff09\uff0c\u70b9\u8fd9\u91cc\u91cd\u8bd5"};
+    }
+
+    // ---------- Quality badges / versions / library health (v0.7.17,
+    // learned from VisionMPV: 4K/HDR/Dolby corner badges, multi-version
+    // choice that is remembered, 需要处理 list + library health) ----------
+    /** Quality badges from a file name, best first, at most 3:
+     *  4K, 杜比视界, HDR10+/HDR10/HDR. Token based so "DVDRip" or a
+     *  title containing "hdr" letters never false-positives. */
+    public static List<String> qualityBadges(String fileName) {
+        List<String> out = new ArrayList<>();
+        if (fileName == null || fileName.isEmpty()) return out;
+        String up = fileName.toUpperCase(Locale.ROOT);
+        // Normalise separators to spaces for token checks.
+        String norm = " " + up.replaceAll("[._\\-\\[\\](){}【】\\s]+", " ") + " ";
+        boolean is4k = norm.contains(" 2160P ") || norm.contains(" 4K ")
+                || norm.contains(" UHD ") || norm.contains(" 2160 ");
+        boolean dolbyVision = up.contains("杜比视界")
+                || norm.contains(" DOLBY VISION ") || norm.contains(" DOLBYVISION ")
+                || norm.contains(" DOVI ") || norm.contains(" DV ");
+        String hdr = null;
+        if (norm.contains(" HDR10+ ") || norm.contains(" HDR10PLUS ")) hdr = "HDR10+";
+        else if (norm.contains(" HDR10 ")) hdr = "HDR10";
+        else if (norm.contains(" HDR ")) hdr = "HDR";
+        else if (norm.contains(" HLG ")) hdr = "HLG";
+        if (is4k) out.add("4K");
+        if (dolbyVision) out.add("杜比视界");
+        if (hdr != null && !dolbyVision) out.add(hdr);
+        else if (hdr != null && hdr.equals("HDR10+")) out.add(hdr);
+        return out;
+    }
+    /** "4K · 杜比视界" or "" — for detail / version rows. */
+    public static String qualityLabel(String fileName) {
+        List<String> b = qualityBadges(fileName);
+        StringBuilder sb = new StringBuilder();
+        for (String s : b) { if (sb.length() > 0) sb.append(" · "); sb.append(s); }
+        return sb.toString();
+    }
+    /** Higher = better version: playable (non-ISO) first, then 4K,
+     *  Dolby Vision, HDR, then larger file. Pure; size breaks ties. */
+    public static long versionScore(String fileName, long size) {
+        long score = 0;
+        if (!isIso(fileName == null ? "" : fileName)) score += 1L << 50;
+        List<String> b = qualityBadges(fileName);
+        if (b.contains("4K")) score += 1L << 46;
+        if (b.contains("杜比视界")) score += 1L << 44;
+        if (b.contains("HDR10+")) score += 1L << 42;
+        else if (b.contains("HDR10") || b.contains("HDR")) score += 1L << 41;
+        score += Math.min(Math.max(size, 0), (1L << 40) - 1);
+        return score;
+    }
+    /** Index of the version to play: the remembered one when still in
+     *  the list, else the best-scoring. -1 for an empty list. */
+    public static int pickVersionIndex(List<String> urls, List<String> fileNames,
+                                       List<Long> sizes, String rememberedUrl) {
+        if (urls == null || urls.isEmpty()) return -1;
+        if (rememberedUrl != null && !rememberedUrl.isEmpty()) {
+            int i = urls.indexOf(rememberedUrl);
+            if (i >= 0) return i;
+        }
+        int best = 0; long bestScore = Long.MIN_VALUE;
+        for (int i = 0; i < urls.size(); i++) {
+            String fn = fileNames != null && i < fileNames.size() ? fileNames.get(i) : "";
+            long sz = sizes != null && i < sizes.size() && sizes.get(i) != null
+                    ? sizes.get(i) : 0;
+            long s = versionScore(fn, sz);
+            if (s > bestScore) { bestScore = s; best = i; }
+        }
+        return best;
+    }
+    /** Library-health buckets for one item: bit0 无海报, bit1 无简介
+     *  (only once its .nfo was actually read — still-pending backfill
+     *  is not a problem), bit2 ISO/IMG 原盘. */
+    public static int healthFlags(Item it) {
+        if (it == null || it.demo) return 0;
+        int f = 0;
+        if (it.posterUrl == null || it.posterUrl.isEmpty()) f |= 1;
+        if (it.nfoChecked && (it.plot == null || it.plot.trim().isEmpty())) f |= 2;
+        if (isIso(it.fileName)) f |= 4;
+        return f;
+    }
+    /** {total, 无海报, 无简介, ISO} over a list (demo items skipped). */
+    public static int[] healthCounts(List<Item> list) {
+        int[] c = new int[4];
+        if (list == null) return c;
+        for (Item it : list) {
+            if (it == null || it.demo) continue;
+            c[0]++;
+            int f = healthFlags(it);
+            if ((f & 1) != 0) c[1]++;
+            if ((f & 2) != 0) c[2]++;
+            if ((f & 4) != 0) c[3]++;
+        }
+        return c;
+    }
 
     // ---------- Series / duplicate grouping (display only) ----------
     /** Episode marker in a name: S01E02, EP02, E02 (delimited), 第2集/话/期,
@@ -2006,6 +2115,46 @@ public class Core {
         }
         return out;
     }
+    // PackageInstaller session result mapping (v0.7.25): status codes
+    // mirror android.content.pm.PackageInstaller.STATUS_* values so
+    // this stays desktop-testable without the Android runtime.
+    // action: 0 = show system confirm, 1 = success, 2 = failure.
+    public static int installStatusAction(int status) {
+        if (status == -1) return 0; // STATUS_PENDING_USER_ACTION
+        if (status == 0) return 1;  // STATUS_SUCCESS
+        return 2;
+    }
+    public static String installStatusText(int status, String msg) {
+        switch (status) {
+            case -1: return "等你在系统弹窗里确认安装…";
+            case 0: return "安装成功，覆盖完成，设置和已扫库都保留。";
+            case 1: return "安装失败：系统拒绝（" + safeMsg(msg) + "）。已下载的包还在，点重试安装。";
+            case 2: return "安装被取消。已下载的包还在，点重试安装。";
+            case 3: return "安装失败：签名不一致（" + safeMsg(msg) + "）。";
+            case 4: return "安装失败：包已损坏或不兼容（" + safeMsg(msg) + "）。重新下载再试。";
+            case 5: return "安装失败：与已有应用冲突（" + safeMsg(msg) + "）。";
+            case 6: return "安装失败：存储空间不够，清理后再点重试安装。";
+            case 7: return "安装失败：系统不兼容（" + safeMsg(msg) + "）。";
+            default: return "安装失败（状态 " + status + "：" + safeMsg(msg) + "）。已下载的包还在，点重试安装。";
+        }
+    }
+    // v0.7.30: session-only install; never mask the real stage error
+    // behind an ACTION_VIEW fallback (OnePlus has no VIEW handler).
+    public static String installErrorText(String stage, String cls, String msg) {
+        return "系统安装失败（阶段：" + safeMsg(stage) + "；"
+                + safeMsg(cls) + "：" + safeMsg(msg)
+                + "）。已下载的包还在，点重试安装。";
+    }
+    static String safeMsg(String m) {
+        return m == null || m.trim().isEmpty() ? "无详情" : m.trim();
+    }
+    // Reuse an already-downloaded update package instead of fetching
+    // it again: exact size when known, plausible APK size otherwise.
+    public static boolean reuseDownloadedApk(long fileLen, long expected) {
+        if (fileLen <= 0) return false;
+        if (expected > 0) return fileLen == expected;
+        return fileLen > 1_000_000;
+    }
     // Minimal JSON string-field reader (GitHub Release payload only):
     // finds "key" : "..." at/after `from`, returns unescaped value or null.
     static String jsonStringField(String json, String key, int from) {
@@ -2114,6 +2263,16 @@ public class Core {
         if (pct > 100) pct = 100;
         return (int) pct;
     }
+    /**
+     * Detail play pill text: just the action. Episode name / percent
+     * used to be appended and ellipsised mid-word on the phone
+     * (「继续播放 详情...」); progress is the pill's fill instead.
+     */
+    public static String playButtonLabel(boolean continuing,
+                                         boolean hasResource) {
+        if (!hasResource) return "正在查找资源…";
+        return continuing ? "▶ 继续播放" : "▶ 立即播放";
+    }
     /** Episode range capsules: [startInclusive, endExclusive) chunks. */
     public static java.util.List<int[]> episodeRanges(int count, int per) {
         java.util.List<int[]> out = new java.util.ArrayList<>();
@@ -2162,5 +2321,123 @@ public class Core {
         String t = score.trim();
         return !t.isEmpty() && !t.equals("0") && !t.equals("0.0")
                 && !t.equals("0.00");
+    }
+
+    /** Local rating value from nfo (0 when absent/unparseable). */
+    public static double ratingValue(String rating) {
+        if (rating == null) return 0;
+        try {
+            double d = Double.parseDouble(rating.trim());
+            return d > 0 && d <= 10 ? d : 0;
+        } catch (Exception e) { return 0; }
+    }
+    /** 榜单 score: rating first, newer year breaks ties gently. */
+    public static double rankScore(String rating, String year) {
+        double r = ratingValue(rating);
+        if (r <= 0) return 0;
+        int y = 0;
+        try { y = Integer.parseInt(year == null ? "" : year.trim()); }
+        catch (Exception ignored) {}
+        return r + Math.max(0, Math.min(30, y - 1995)) * 0.005;
+    }
+
+    // ---- Playback black-screen / volume (v0.7.24) ----
+    /** Volume to apply on player entry: never start muted by default.
+     *  Current non-zero wins; else last saved non-zero; else half. */
+    public static int restoredVolume(int cur, int saved, int max) {
+        if (max <= 0) return 0;
+        if (cur > 0) return Math.min(cur, max);
+        if (saved > 0) return Math.min(saved, max);
+        return Math.max(1, max / 2);
+    }
+    /** 0 wait, 1 recover surface, 2 downgrade/switch line.
+     *  Black screen = prepared+playing, position advancing, no first
+     *  frame rendered. Buffering/paused never counts as black. */
+    public static int blackScreenVerdict(boolean firstFrame, boolean playing,
+            boolean buffering, long elapsedMs, long posDeltaMs,
+            boolean recovered) {
+        if (firstFrame || !playing) return 0;
+        if (posDeltaMs < 2000) return 0;
+        // Buffering flag can stick (BUFFERING_END never fires) while
+        // audio/position run on: that is still a black screen.
+        if (buffering && elapsedMs < 12000) return 0;
+        if (elapsedMs >= 12000) return 2;
+        if (elapsedMs >= 6000 && !recovered) return 1;
+        if (elapsedMs >= 6000 && recovered && elapsedMs >= 10000) return 2;
+        return 0;
+    }
+    /** Human codec label from mime/profile/color-transfer. */
+    /** Player clock like the reference: 00:09 / 02:20, hours only
+     *  when needed (1:02:03). Pure. */
+    public static String clockLabel(long ms) {
+        long s = Math.max(0, ms) / 1000;
+        if (s >= 3600)
+            return String.format(java.util.Locale.US, "%d:%02d:%02d",
+                    s / 3600, (s % 3600) / 60, s % 60);
+        return String.format(java.util.Locale.US, "%02d:%02d", s / 60, s % 60);
+    }
+    /** Resolution badge for the player corner (720 / 1080 / 4K). */
+    public static String resolutionBadge(int w, int h) {
+        int m = Math.max(w, h), n = Math.min(w, h);
+        if (n >= 2000 || m >= 3600) return "4K";
+        if (n >= 1400) return "1440";
+        if (n >= 1000) return "1080";
+        if (n >= 700) return "720";
+        if (n >= 460) return "480";
+        return n > 0 ? String.valueOf(n) : "";
+    }
+    public static String codecLabel(String mime, int profile,
+            int colorTransfer) {
+        String m = mime == null ? "" : mime.toLowerCase(java.util.Locale.ROOT);
+        String base;
+        if (m.contains("dolby") || m.contains("dvhe") || m.contains("dvh1"))
+            base = "杜比视界";
+        else if (m.contains("hevc") || m.contains("h265")) base = "HEVC";
+        else if (m.contains("avc") || m.contains("h264")) base = "H.264";
+        else if (m.contains("av01") || m.contains("av1")) base = "AV1";
+        else if (m.contains("vp9")) base = "VP9";
+        else if (m.contains("aac") || m.contains("mp4a")) base = "AAC";
+        else if (m.contains("eac3") || m.contains("ec-3")) base = "E-AC-3";
+        else if (m.contains("ac3")) base = "AC-3";
+        else if (m.contains("dts")) base = "DTS";
+        else base = m.isEmpty() ? "未知编码" : m;
+        // HEVC Main10 profile=2; colorTransfer 6=ST2084(PQ) 7=HLG
+        if (base.equals("HEVC") && profile == 2) base += " 10bit";
+        if (colorTransfer == 6) base += " HDR(PQ)";
+        else if (colorTransfer == 7) base += " HLG";
+        return base;
+    }
+    /** Track preference score (higher better): avoid DV/4K when a
+     *  plainer track exists; AAC beats AC3/DTS for audio. */
+    public static int trackScore(String mime, int w, int h) {
+        String m = mime == null ? "" : mime.toLowerCase(java.util.Locale.ROOT);
+        int s = 0;
+        if (m.contains("avc") || m.contains("h264")) s += 40;
+        else if (m.contains("hevc") || m.contains("h265")) s += 30;
+        else if (m.contains("vp9")) s += 20;
+        else if (m.contains("av01")) s += 10;
+        if (m.contains("dolby") || m.contains("dvhe")) s -= 50;
+        if (m.contains("aac") || m.contains("mp4a")) s += 40;
+        else if (m.contains("mp3") || m.contains("mpeg")) s += 25;
+        else if (m.contains("eac3") || m.contains("ac3")) s += 10;
+        else if (m.contains("dts")) s -= 10;
+        if (h > 0 && h <= 1080) s += 15;
+        else if (h > 2160) s -= 20;
+        else if (h > 1080) s -= 5;
+        return s;
+    }
+    public static String diagLine(String vCodec, int vw, int vh,
+            String decoder, String aCodec, int surfW, int surfH,
+            boolean firstFrame) {
+        StringBuilder sb = new StringBuilder("诊断 ");
+        sb.append(vCodec == null || vCodec.isEmpty() ? "视频?" : vCodec);
+        if (vw > 0 && vh > 0) sb.append(' ').append(vw).append('x').append(vh);
+        if (decoder != null && !decoder.isEmpty())
+            sb.append(" · 解码 ").append(decoder);
+        if (aCodec != null && !aCodec.isEmpty())
+            sb.append(" · 音 ").append(aCodec);
+        sb.append(" · Surface ").append(surfW).append('x').append(surfH);
+        sb.append(firstFrame ? " · 已出首帧" : " · 未出首帧");
+        return sb.toString();
     }
 }
