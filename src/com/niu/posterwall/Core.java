@@ -2270,8 +2270,22 @@ public class Core {
      */
     public static String playButtonLabel(boolean continuing,
                                          boolean hasResource) {
-        if (!hasResource) return "正在查找资源…";
+        return playButtonLabel(continuing, hasResource, true);
+    }
+    /** No resource yet: while the aggregate search runs the pill says
+     *  so; once it finished empty the pill must not stay stuck on
+     *  「正在查找资源…」 — it becomes the retry action itself. */
+    public static String playButtonLabel(boolean continuing,
+                                         boolean hasResource,
+                                         boolean searching) {
+        if (!hasResource)
+            return searching ? "正在搜全部源…" : "全部源都没搜到";
         return continuing ? "▶ 继续播放" : "▶ 立即播放";
+    }
+    /** Play pill while aggregate search runs: progress, not a hang. */
+    public static String aggSearchLabel(int done, int total) {
+        return total > 0 ? "正在搜全部源… 已搜 " + done + "/" + total
+                : "正在搜全部源…";
     }
     /** Episode range capsules: [startInclusive, endExclusive) chunks. */
     public static java.util.List<int[]> episodeRanges(int count, int per) {

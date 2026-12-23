@@ -69,26 +69,42 @@ public class JsSpider {
         boolean fresh = f.exists() && f.length() > 0
                 && System.currentTimeMillis() - f.lastModified() < 24L * 3600 * 1000;
         if (fresh) return f;
-        HttpURLConnection c = (HttpURLConnection) new URL(site.api).openConnection();
-        c.setConnectTimeout(8000);
-        c.setReadTimeout(15000);
-        c.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
-        int code = c.getResponseCode();
-        if (code < 200 || code >= 300) {
+        byte[] data;
+        try {
+            data = Online.fetchFollowing(u -> {
+                HttpURLConnection c = (HttpURLConnection)
+                        new URL(u).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(15000);
+                c.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                Online.Resp resp = new Online.Resp();
+                resp.code = c.getResponseCode();
+                String loc = c.getHeaderField("Location");
+                resp.location = loc == null ? "" : loc;
+                if (resp.code >= 200 && resp.code < 300) {
+                    java.io.ByteArrayOutputStream bos =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[16384]; int n;
+                    try (InputStream in = c.getInputStream()) {
+                        while ((n = in.read(buf)) > 0) {
+                            bos.write(buf, 0, n);
+                            if (bos.size() > 8_000_000)
+                                throw new Exception("JS 源文件过大");
+                        }
+                    }
+                    resp.bytes = bos.toByteArray();
+                }
+                return resp;
+            }, site.api, 5).bytes;
+        } catch (Exception e) {
             if (f.exists() && f.length() > 0) return f;
-            throw new Exception("下载 JS 源失败 HTTP " + code);
+            throw new Exception("下载 JS 源失败 " + e.getMessage());
         }
         File tmp = new File(dir, f.getName() + ".tmp");
-        try (InputStream in = c.getInputStream();
-             FileOutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[16384];
-            int n, total = 0;
-            while ((n = in.read(buf)) > 0) {
-                total += n;
-                if (total > 8_000_000) throw new Exception("JS 源文件过大");
-                out.write(buf, 0, n);
-            }
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(data);
         }
         if (!tmp.renameTo(f)) { tmp.delete(); throw new Exception("保存 JS 源失败"); }
         // Source changed: drop any live context built from the old file.

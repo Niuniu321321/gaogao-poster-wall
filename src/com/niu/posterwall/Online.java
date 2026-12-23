@@ -894,4 +894,235 @@ public class Online {
             for (ConfigEntry e : list) if (e.url.equals(curUrl.trim())) return e;
         return list.get(0);
     }
+
+    // ---------- Aggregate ranking / dedupe (v0.7.32) ----------
+    /** Title compare key: punctuation/space/case removed. */
+    public static String normTitle(String t) {
+        if (t == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isLetterOrDigit(c))
+                sb.append(Character.toLowerCase(c));
+        }
+        return sb.toString();
+    }
+    /** 0 exact+year, 1 exact, 2 contains(+year first), 3 other. */
+    public static int matchRank(String keyword, String year, Vod v) {
+        if (v == null) return 3;
+        String k = normTitle(keyword), n = normTitle(v.name);
+        boolean yearOk = year == null || year.isEmpty()
+                || v.year == null || v.year.isEmpty()
+                || v.year.contains(year) || year.contains(v.year);
+        if (!k.isEmpty() && k.equals(n)) return yearOk ? 0 : 1;
+        if (!k.isEmpty() && (n.contains(k) || k.contains(n)))
+            return yearOk ? 2 : 3;
+        return 4;
+    }
+    /** One source contributes only its single best match. */
+    public static Vod bestVod(String keyword, String year,
+                              List<Vod> vods) {
+        Vod best = null; int bestRank = Integer.MAX_VALUE;
+        if (vods != null) for (Vod v : vods) {
+            int r = matchRank(keyword, year, v);
+            if (r < bestRank) { bestRank = r; best = v; }
+        }
+        return best;
+    }
+    public static class AggHit {
+        public Site site; public Vod vod; public int rank; public long ms;
+        public AggHit(Site s, Vod v, int r, long m) {
+            site = s; vod = v; rank = r; ms = m;
+        }
+    }
+    public static void sortAggHits(List<AggHit> hits) {
+        java.util.Collections.sort(hits, (a, b) -> {
+            if (a.rank != b.rank) return Integer.compare(a.rank, b.rank);
+            return Long.compare(a.ms, b.ms);
+        });
+    }
+
+    // ---------- Source health (v0.7.32) ----------
+    public static final int HEALTH_UNTESTED = 0, HEALTH_OK = 1,
+            HEALTH_DEAD = 2;
+    public static class Health {
+        public int state = HEALTH_UNTESTED;
+        public long ms, at;
+        public int fails;
+        public String reason = "";
+    }
+    public static String healthEncode(Health h) {
+        if (h == null) return "";
+        return h.state + "|" + h.ms + "|" + h.fails + "|" + h.at + "|"
+                + (h.reason == null ? "" : h.reason.replace('|', '/')
+                        .replace('\n', ' ').replace('\t', ' '));
+    }
+    public static Health healthDecode(String s) {
+        Health h = new Health();
+        if (s == null || s.isEmpty()) return h;
+        String[] p = s.split("\\|", -1);
+        try {
+            if (p.length > 0) h.state = Integer.parseInt(p[0]);
+            if (p.length > 1) h.ms = Long.parseLong(p[1]);
+            if (p.length > 2) h.fails = Integer.parseInt(p[2]);
+            if (p.length > 3) h.at = Long.parseLong(p[3]);
+            if (p.length > 4) h.reason = p[4];
+        } catch (Exception ignored) {}
+        return h;
+    }
+    /** Whole health map as key\tencoded lines for SharedPreferences. */
+    public static String healthMapEncode(Map<String, Health> map) {
+        StringBuilder sb = new StringBuilder();
+        if (map != null) for (Map.Entry<String, Health> e : map.entrySet())
+            sb.append(e.getKey()).append('\t')
+                    .append(healthEncode(e.getValue())).append('\n');
+        return sb.toString();
+    }
+    public static Map<String, Health> healthMapDecode(String raw) {
+        Map<String, Health> out = new java.util.HashMap<>();
+        if (raw == null) return out;
+        for (String ln : raw.split("\n")) {
+            int t = ln.indexOf('\t');
+            if (t > 0) out.put(ln.substring(0, t),
+                    healthDecode(ln.substring(t + 1)));
+        }
+        return out;
+    }
+    /** Aggregate order: known-good fastest first, untested next,
+     *  known-dead skipped entirely (revivable via 测源). */
+    public static List<Site> aggOrder(List<Site> sites,
+            Map<String, Health> health, java.util.function.Function<Site, String> keyOf) {
+        List<Site> ok = new ArrayList<>(), untested = new ArrayList<>();
+        if (sites != null) for (Site s : sites) {
+            Health h = health == null ? null : health.get(keyOf.apply(s));
+            if (h != null && h.state == HEALTH_DEAD) continue;
+            if (h != null && h.state == HEALTH_OK) ok.add(s);
+            else untested.add(s);
+        }
+        java.util.Collections.sort(ok, (a, b) -> Long.compare(
+                health.get(keyOf.apply(a)).ms,
+                health.get(keyOf.apply(b)).ms));
+        ok.addAll(untested);
+        return ok;
+    }
+    public static int[] healthCounts(List<Site> sites,
+            Map<String, Health> health, java.util.function.Function<Site, String> keyOf) {
+        int ok = 0, dead = 0, untested = 0;
+        if (sites != null) for (Site s : sites) {
+            Health h = health == null ? null : health.get(keyOf.apply(s));
+            if (h != null && h.state == HEALTH_OK) ok++;
+            else if (h != null && h.state == HEALTH_DEAD) dead++;
+            else untested++;
+        }
+        return new int[]{ok, dead, untested};
+    }
+    public static String healthSummary(int total, int ok, int dead) {
+        return "共 " + total + " 个，通 " + ok + "，失效 " + dead;
+    }
+    /** Human reason for a failed probe/search. */
+    public static String healthReason(String msg) {
+        String m = msg == null ? "" : msg;
+        String low = m.toLowerCase(Locale.US);
+        if (low.contains("timeout") || low.contains("timed out"))
+            return "超时";
+        if (m.contains("HTTP 403")) return "被拦（403）";
+        if (m.contains("HTTP 404")) return "地址没了（404）";
+        if (m.contains("HTTP 5")) return "服务器出错（" + m.trim() + "）";
+        if (m.contains("HTTP")) return m.trim();
+        if (low.contains("unknownhost") || low.contains("unable to resolve"))
+            return "域名解析不了";
+        if (low.contains("connect") || low.contains("refused"))
+            return "连不上";
+        if (low.contains("ssl") || low.contains("certificate"))
+            return "证书问题";
+        return m.length() > 40 ? m.substring(0, 40) : m;
+    }
+
+    // ---------- Redirect-following fetch (v0.7.32) ----------
+    /** HttpURLConnection won't follow http->https (嗷呜 /tv 302s to a
+     *  PNG-disguised config on another host) and chokes on Chinese
+     *  domains, so config/source fetches follow redirects manually:
+     *  up to 5 hops, relative Location, IDNA hosts, loop detection. */
+    public static class Resp {
+        public int code;
+        public String location = "";
+        public byte[] bytes = new byte[0];
+        public String body() {
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+    public interface Fetcher { Resp fetch(String url) throws Exception; }
+    public static boolean isRedirect(int code) {
+        return code == 301 || code == 302 || code == 303
+                || code == 307 || code == 308;
+    }
+    /** Percent-encode non-ASCII and IDNA-encode the host. */
+    public static String idnaUrl(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        int schemeEnd = u.indexOf("://");
+        if (schemeEnd < 0) return encodeNonAscii(u);
+        String scheme = u.substring(0, schemeEnd);
+        String rest = u.substring(schemeEnd + 3);
+        int slash = rest.indexOf('/');
+        String authority = slash >= 0 ? rest.substring(0, slash) : rest;
+        String tail = slash >= 0 ? rest.substring(slash) : "";
+        String host = authority, port = "";
+        int colon = authority.lastIndexOf(':');
+        if (colon > 0 && authority.substring(colon + 1)
+                .matches("[0-9]+")) {
+            host = authority.substring(0, colon);
+            port = authority.substring(colon);
+        }
+        try { host = java.net.IDN.toASCII(host); }
+        catch (Exception ignored) {}
+        return scheme + "://" + host + port + encodeNonAscii(tail);
+    }
+    static String encodeNonAscii(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 128 && c != ' ') sb.append(c);
+            else {
+                for (byte b : String.valueOf(c).getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8))
+                    sb.append(String.format("%%%02X", b & 0xff));
+            }
+        }
+        return sb.toString();
+    }
+    /** Resolve a Location header against the current URL. */
+    public static String resolveRedirect(String current, String location) {
+        if (location == null) return "";
+        String loc = location.trim();
+        if (loc.isEmpty()) return "";
+        try {
+            java.net.URL next = new java.net.URL(
+                    new java.net.URL(idnaUrl(current)), loc);
+            return idnaUrl(next.toString());
+        } catch (Exception e) {
+            return idnaUrl(loc);
+        }
+    }
+    public static Resp fetchFollowing(Fetcher f, String url, int maxHops)
+            throws Exception {
+        String cur = idnaUrl(url);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int hop = 0; ; hop++) {
+            if (!seen.add(cur))
+                throw new Exception("重定向环：" + cur);
+            Resp r = f.fetch(cur);
+            if (isRedirect(r.code) && r.location != null
+                    && !r.location.trim().isEmpty()) {
+                if (hop >= maxHops)
+                    throw new Exception("重定向次数过多（超过 "
+                            + maxHops + " 跳）");
+                cur = resolveRedirect(cur, r.location);
+                continue;
+            }
+            if (r.code < 200 || r.code >= 300)
+                throw new Exception("HTTP " + r.code);
+            return r;
+        }
+    }
 }

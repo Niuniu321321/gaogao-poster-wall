@@ -183,6 +183,15 @@ public class MainActivity extends Activity {
     boolean detailHeroBackdrop; // hero bg is backdrop/fanart (sharp, cropped)
     boolean detailHeroPosterCard; // card is the real sharp poster, keep it
     int onlineState = 0; // 0 source list, 1 category, 2 detail
+    // v0.7.32 aggregate candidates for one-tap play + auto-switch
+    // to the next source when a line dies.
+    List<Online.AggHit> aggQueue = new ArrayList<>();
+    String aggQueueTitle = "";
+    final Object spiderLock = new Object();
+    final Object healthLock = new Object();
+    int healthFilter = 0; // 0全部 1只看通的 2只看失效
+    boolean healthTesting = false;
+    String healthSummaryText = "";
     String onlineAutoLoadUrl = ""; // config auto-load attempted (v0.7.29)
     java.util.Map<String, String> onlinePlayHeaders;
     int onlineGen = 0;
@@ -4693,13 +4702,15 @@ public class MainActivity extends Activity {
         final Online.Site[] firstSite = new Online.Site[1];
         final Online.Vod[] firstVod = new Online.Vod[1];
         final TextView[] playText = new TextView[1];
+        final boolean[] aggSearching = {true};
         View actions = detailActions(
                 Core.playButtonLabel(false, false), -1, () -> {
             if (firstVod[0] != null) {
-                onlineGen++; chartDetailOpen = false; curTab = 2;
-                onlineSite = firstSite[0];
-                fetchOnlineDetail(firstSite[0], firstVod[0]);
-            } else toast("正在全部源里找「" + e.title + "」，结果在下面");
+                autoTried.clear();
+                playAggQueueFrom(0);
+            } else if (aggSearching[0])
+                toast("正在全部源里找「" + e.title + "」，结果在下面");
+            else showChartDetail(e, tmdb); // retry aggregate in place
         }, it, md5(it.videoUrl), () -> showMoreMenu(e.title,
                 new String[]{"复制片名", "去在线页聚合搜"},
                 new Runnable[]{() -> copyText("title", e.title), () -> {
@@ -4730,7 +4741,8 @@ public class MainActivity extends Activity {
         List<Online.Site> singles = Online.parseSinglePy(
                 prefs.getString("online_single_py", "[]"));
         Runnable startSearch = () -> startChartAgg(e, singles, status,
-                results, emptyBox, firstSite, firstVod, playText, false);
+                results, emptyBox, firstSite, firstVod, playText,
+                aggSearching, false);
         boolean anySite = !singles.isEmpty();
         for (Online.Site s2 : onlineSites) if (s2.supported()) anySite = true;
         if (anySite) startSearch.run();
@@ -4738,34 +4750,40 @@ public class MainActivity extends Activity {
             status.setText("正在加载在线配置，加载完自动搜「"
                     + Douban.searchKeyword(e.title) + "」…");
             autoLoadFirstValidConfig(status, startSearch, () -> {
+                aggSearching[0] = false;
+                if (playText[0] != null) playText[0].setText(
+                        Core.playButtonLabel(false, false, false));
                 status.setText("在线配置没加载出来，全部源都没法搜");
-                chartAggEmpty(e, emptyBox);
+                chartAggEmpty(e, tmdb, emptyBox);
             });
         } else {
+            aggSearching[0] = false;
+            if (playText[0] != null) playText[0].setText(
+                    Core.playButtonLabel(false, false, false));
             status.setText("还没加在线配置，没法搜播放资源");
-            chartAggEmpty(e, emptyBox);
+            chartAggEmpty(e, tmdb, emptyBox);
         }
     }
-    void chartAggEmpty(Douban.Entry e, LinearLayout emptyBox) {
+    void chartAggEmpty(Douban.Entry e, boolean tmdb,
+                       LinearLayout emptyBox) {
         emptyBox.removeAllViews();
-        Button go = btnPrimary("去在线页聚合搜「"
+        // Retry right here; sending the user to the online page to
+        // press aggregate-search again was the dead end Niu hit.
+        Button go = btnPrimary("聚合搜全部源「"
                 + Douban.searchKeyword(e.title) + "」");
         go.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
-        go.setOnClickListener(v -> {
-            chartDetailOpen = false; onlineGen++;
-            pendingSearchTitle = Douban.searchKeyword(e.title);
-            curTab = 2; showOnline();
-        });
+        go.setOnClickListener(v -> showChartDetail(e, tmdb));
         emptyBox.addView(go);
     }
     void startChartAgg(Douban.Entry e, List<Online.Site> singles,
                        TextView status, LinearLayout results,
                        LinearLayout emptyBox, Online.Site[] firstSite,
                        Online.Vod[] firstVod, TextView[] playText,
-                       boolean fallbackTried) {
+                       boolean[] aggSearching, boolean fallbackTried) {
         String keyword = fallbackTried ? e.title
                 : Douban.searchKeyword(e.title);
-        runAggregateSearch(keyword, singles, status, results, new AggCb() {
+        runAggregateSearch(keyword, e.year, singles, status, results,
+                new AggCb() {
             public void first(Online.Site s, Online.Vod v) {
                 ui.post(() -> {
                     if (!chartDetailOpen) return;
@@ -4774,6 +4792,11 @@ public class MainActivity extends Activity {
                         playText[0].setText(Core.playButtonLabel(false, true));
                 });
             }
+            public void progress(int doneN, int totalN) {
+                if (firstVod[0] == null && playText[0] != null)
+                    playText[0].setText(
+                            Core.aggSearchLabel(doneN, totalN));
+            }
             public void done(int total) {
                 if (!chartDetailOpen) return;
                 if (total == 0 && !fallbackTried
@@ -4781,13 +4804,17 @@ public class MainActivity extends Activity {
                     status.setText("「" + keyword + "」没搜到，"
                             + "换原名「" + e.title + "」再搜一遍…");
                     startChartAgg(e, singles, status, results, emptyBox,
-                            firstSite, firstVod, playText, true);
+                            firstSite, firstVod, playText, aggSearching,
+                            true);
                 } else if (total == 0) {
+                    aggSearching[0] = false;
+                    if (playText[0] != null) playText[0].setText(
+                            Core.playButtonLabel(false, false, false));
                     status.setText("全部源都没搜到能用的「" + e.title + "」");
-                    chartAggEmpty(e, emptyBox);
+                    chartAggEmpty(e, chartSource() == 1, emptyBox);
                 }
             }
-        });
+        }, null);
     }
     void refresh() {
         if (curTab == 0 && Douban.isChartMode(homeMode)
@@ -10067,6 +10094,26 @@ public class MainActivity extends Activity {
                 playOnline(curOnlineSite, curOnlineVod, line, ep);
                 return true;
             }
+            // Same-source lines exhausted: walk the aggregate queue
+            // to the next source (v0.7.32).
+            for (int i = 0; i < aggQueue.size(); i++) {
+                Online.AggHit hit = aggQueue.get(i);
+                String k = "agg|" + hit.site.key + "|" + hit.vod.id;
+                if (autoTried.contains(k)) continue;
+                autoChainActive = true;
+                playGen++;
+                ui.removeCallbacksAndMessages("prepareTimeout");
+                releasePlayer();
+                toast("这条线路播不了，正在换下一个源（"
+                        + hit.site.name + "）…");
+                if (hint != null) {
+                    hint.setText("正在换下一个源…");
+                    hint.setVisibility(View.VISIBLE);
+                }
+                crumb("11 自动换源 -> " + hit.site.name);
+                playAggQueueFrom(i);
+                return true;
+            }
             return false;
         }
         for (Core.Item cand : lineCandidates(it)) {
@@ -10090,8 +10137,18 @@ public class MainActivity extends Activity {
      *  keep walking lines; otherwise show the original message. */
     void onlineResolveFailed(String msg) {
         resolveToken++; // resolve ended, watchdog stands down
-        if (autoChainActive && playing != null
-                && tryAutoSwitch(playing, playResumeMs, playerHint)) return;
+        if (autoChainActive) {
+            Core.Item stub = playing;
+            if (stub == null && curOnlineSite != null) {
+                stub = new Core.Item();
+                stub.srcId = "online:" + curOnlineSite.key;
+                stub.srcName = curOnlineSite.name;
+                stub.title = curOnlineVod == null ? "" : curOnlineVod.name;
+            }
+            if (stub != null
+                    && tryAutoSwitch(stub, playResumeMs, playerHint))
+                return;
+        }
         boolean wasChain = autoChainActive;
         autoChainActive = false;
         clearCrumbs();
@@ -10532,7 +10589,7 @@ public class MainActivity extends Activity {
         }
         if (chartDetailOpen) { chartDetailOpen = false; onlineGen++; showHome(0); return; }
         if (curTab == 4 && settingsSection != null) { settingsSection = null; showSettingsPage(); return; }
-        if (curTab == 2 && onlineState == 2) { showOnlineSite(null); return; }
+        if (curTab == 2 && onlineState == 2) { onlineGen++; showOnlineSite(null); return; }
         if (curTab == 2 && onlineState == 1) { showOnline(); return; }
         super.onBackPressed();
     }
@@ -10711,14 +10768,73 @@ public class MainActivity extends Activity {
         return httpGetText(url, h);
     }
     String httpGetText(String url, Map<String, String> hdrs) throws Exception {
-        HttpURLConnection c = conn(url, "GET", null);
-        c.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
-        if (hdrs != null) for (Map.Entry<String, String> e : hdrs.entrySet())
-            c.setRequestProperty(e.getKey(), e.getValue());
-        int code = c.getResponseCode();
-        if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
-        return readAll(c.getInputStream(), 8_000_000);
+        return httpGetFollowing(url, hdrs, 0);
+    }
+    String httpGetTextTimeout(String url, int timeoutMs) throws Exception {
+        return httpGetFollowing(url, null, timeoutMs);
+    }
+    /** Manual redirect following (<=5 hops): HttpURLConnection alone
+     *  stops at http->https 302s like 嗷呜 /tv -> PNG config. */
+    String httpGetFollowing(String url, Map<String, String> hdrs,
+                            int timeoutMs) throws Exception {
+        Online.Resp r = Online.fetchFollowing(u -> {
+            HttpURLConnection c = conn(u, "GET", null);
+            c.setInstanceFollowRedirects(false);
+            if (timeoutMs > 0) {
+                c.setConnectTimeout(timeoutMs);
+                c.setReadTimeout(timeoutMs);
+            }
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+            if (hdrs != null)
+                for (Map.Entry<String, String> e : hdrs.entrySet())
+                    c.setRequestProperty(e.getKey(), e.getValue());
+            Online.Resp resp = new Online.Resp();
+            resp.code = c.getResponseCode();
+            String loc = c.getHeaderField("Location");
+            resp.location = loc == null ? "" : loc;
+            if (resp.code >= 200 && resp.code < 300)
+                resp.bytes = readAll(c.getInputStream(), 8_000_000)
+                        .getBytes(StandardCharsets.UTF_8);
+            return resp;
+        }, url, 5);
+        return r.body();
+    }
+    // ---------- Source health (v0.7.32) ----------
+    String healthKey(Online.Site s) {
+        String cfg = prefs.getString("online_config_current",
+                prefs.getString("online_tvbox_url", ""));
+        return cfg + "|" + s.key;
+    }
+    Map<String, Online.Health> healthMap() {
+        return Online.healthMapDecode(prefs.getString("srcHealth", ""));
+    }
+    void saveHealth(Map<String, Online.Health> map) {
+        prefs.edit().putString("srcHealth",
+                Online.healthMapEncode(map)).apply();
+    }
+    /** explicit=true (测源): one failure marks dead, success revives.
+     *  Aggregate search failures only count; two in a row mark dead. */
+    void recordHealth(Online.Site s, boolean ok, long ms,
+                      String reason, boolean explicit) {
+        synchronized (healthLock) {
+            Map<String, Online.Health> map = healthMap();
+            String k = healthKey(s);
+            Online.Health h = map.get(k);
+            if (h == null) h = new Online.Health();
+            h.at = System.currentTimeMillis();
+            if (ok) {
+                h.state = Online.HEALTH_OK; h.ms = ms;
+                h.fails = 0; h.reason = "";
+            } else {
+                h.fails++;
+                h.reason = Online.healthReason(reason);
+                if (explicit || h.fails >= 2)
+                    h.state = Online.HEALTH_DEAD;
+            }
+            map.put(k, h);
+            saveHealth(map);
+        }
     }
     ScrollView onlineScroll(LinearLayout root) {
         ScrollView sv = new ScrollView(this);
@@ -10913,7 +11029,9 @@ public class MainActivity extends Activity {
     }
 
     interface AggCb {
+        /** Current best hit changed (ranked first so far). */
         void first(Online.Site s, Online.Vod v);
+        void progress(int done, int total);
         void done(int total);
     }
     /** Aggregate search: every supported source, results grouped by
@@ -10943,24 +11061,56 @@ public class MainActivity extends Activity {
         results.setOrientation(LinearLayout.VERTICAL);
         root.addView(results);
         setContentView(withNav(onlineScroll(root), 2));
-        runAggregateSearch(keyword, singles, status, results, null);
+        runAggregateSearch(keyword, "", singles, status, results, null,
+                null);
     }
-    /** Shared aggregate runner (online page + chart detail): searches
-     *  every supported source in turn, grouped results as they land,
-     *  status shows 已搜 x/N. Back bumps onlineGen to cancel. */
+    /**
+     * Shared aggregate runner (online page + chart/online detail),
+     * v0.7.32: known-dead sources skipped, known-good fastest first,
+     * 6-way concurrent (spider calls serialised), each source keeps
+     * only its best match, hits stream in ranked (exact title+year
+     * first) as compact rows — no per-source group headers.
+     */
     void runAggregateSearch(String keyword, List<Online.Site> singles,
                             TextView status, LinearLayout results,
                             AggCb cb) {
-        List<Online.Site> all = new ArrayList<>();
-        for (Online.Site s : singles) if (s.supported()) all.add(s);
-        for (Online.Site s : onlineSites) if (s.supported()) all.add(s);
-        status.setText("正在搜 " + all.size() + " 个源…");
-        int gen = ++onlineGen;
+        runAggregateSearch(keyword, "", singles, status, results, cb,
+                null);
+    }
+    void runAggregateSearch(String keyword, String year,
+                            List<Online.Site> singles, TextView status,
+                            LinearLayout results, AggCb cb,
+                            String excludeKey) {
+        List<Online.Site> cand = new ArrayList<>();
+        for (Online.Site s : singles)
+            if (s.supported() && !s.key.equals(excludeKey)) cand.add(s);
+        for (Online.Site s : onlineSites)
+            if (s.supported() && !s.key.equals(excludeKey)) cand.add(s);
+        Map<String, Online.Health> health = healthMap();
+        List<Online.Site> all = Online.aggOrder(cand, health,
+                this::healthKey);
+        final int skippedDead = cand.size() - all.size();
+        aggQueue = new ArrayList<>();
+        aggQueueTitle = keyword;
+        status.setText("正在搜 " + all.size() + " 个源…"
+                + (skippedDead > 0
+                    ? "（跳过 " + skippedDead + " 个已知失效）" : ""));
+        if (cb != null) cb.progress(0, all.size());
+        final int gen = ++onlineGen;
+        final List<Online.AggHit> hits =
+                Collections.synchronizedList(new ArrayList<>());
+        final java.util.concurrent.atomic.AtomicInteger done =
+                new java.util.concurrent.atomic.AtomicInteger(0);
+        final String[] bestKey = {""};
         pool.execute(() -> {
-            int done = 0, hitSources = 0, total = 0;
-            for (Online.Site s : all) {
-                if (gen != onlineGen) return;
+            java.util.concurrent.ExecutorService ex =
+                    java.util.concurrent.Executors.newFixedThreadPool(6);
+            java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(all.size());
+            for (Online.Site s : all) ex.execute(() -> {
+                long t0 = System.currentTimeMillis();
                 List<Online.Vod> vods = new ArrayList<>();
+                String err = null;
                 try {
                     String body;
                     if (s.isLocalSpider()) {
@@ -10968,75 +11118,254 @@ public class MainActivity extends Activity {
                                 "{\"key\":" + org.json.JSONObject.quote(keyword)
                                         + ",\"pg\":1}");
                     } else {
-                        body = httpGetText(Online.searchUrl(s, keyword, 1));
+                        body = httpGetTextTimeout(
+                                Online.searchUrl(s, keyword, 1), 10000);
                     }
                     vods = parseOnlineBody(s, body).vods;
-                } catch (Exception ignored) {}
-                done++;
-                if (!vods.isEmpty()) {
-                    if (total == 0 && cb != null)
-                        cb.first(s, vods.get(0));
-                    hitSources++; total += vods.size();
+                } catch (Exception e) {
+                    err = String.valueOf(e.getMessage());
                 }
-                final int dF = done, hsF = hitSources, totF = total;
-                final List<Online.Vod> vF = vods;
+                long ms = System.currentTimeMillis() - t0;
+                recordHealth(s, err == null, ms, err, false);
+                Online.Vod best = err == null
+                        ? Online.bestVod(keyword, year, vods) : null;
+                if (best != null) hits.add(new Online.AggHit(s, best,
+                        Online.matchRank(keyword, year, best), ms));
+                int d = done.incrementAndGet();
+                latch.countDown();
                 ui.post(() -> {
                     if (gen != onlineGen) return;
-                    status.setText(dF < all.size()
-                            ? "已搜 " + dF + "/" + all.size() + " 个源 · "
-                                    + hsF + " 个源有结果 · 共 " + totF + " 条"
-                            : "搜完了：" + hsF + "/" + all.size()
-                                    + " 个源有结果 · 共 " + totF + " 条"
-                                    + (totF == 0 ? "，换个片名试" : ""));
-                    if (vF.isEmpty()) return;
-                    results.addView(sectionTitle(s.name + "（" + vF.size() + "）"));
-                    int cap = Math.min(vF.size(), 12);
-                    for (int i = 0; i < cap; i++) {
-                        Online.Vod vod = vF.get(i);
-                        LinearLayout row = new LinearLayout(this);
-                        row.setOrientation(LinearLayout.HORIZONTAL);
-                        row.setGravity(Gravity.CENTER_VERTICAL);
-                        row.setPadding(dp(6), dp(6), dp(6), dp(6));
-                        row.setBackground(strokeBg(CARD, CARD_LINE, 16));
-                        ImageView iv = new ImageView(this);
-                        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                        Core.Item pit = new Core.Item();
-                        pit.title = vod.name; pit.posterUrl = vod.pic;
-                        pit.srcId = "online"; pit.srcName = s.name;
-                        pit.posterReferer = Online.origin(s.api);
-                        row.addView(iv, new LinearLayout.LayoutParams(dp(54), dp(76)));
-                        loadPoster(pit, iv);
-                        LinearLayout tx = new LinearLayout(this);
-                        tx.setOrientation(LinearLayout.VERTICAL);
-                        tx.setPadding(dp(12), 0, 0, 0);
-                        TextView nm = tv(vod.name, T_BODY, TXT);
-                        nm.setSingleLine(true);
-                        nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                        tx.addView(nm);
-                        String sub = (vod.year.isEmpty() ? "" : vod.year + " · ")
-                                + vod.remarks;
-                        if (!sub.trim().isEmpty())
-                            tx.addView(tv(sub, T_SMALL, SUB));
-                        row.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
-                        row.setFocusable(true);
-                        row.setContentDescription(vod.name);
-                        row.setOnClickListener(v -> {
-                            onlineGen++; // stop the aggregate search
-                            chartDetailOpen = false;
-                            curTab = 2;
-                            onlineSite = s;
-                            fetchOnlineDetail(s, vod);
-                        });
-                        LinearLayout.LayoutParams rlp =
-                                new LinearLayout.LayoutParams(-1, -2);
-                        rlp.setMargins(0, dp(4), 0, dp(4));
-                        results.addView(row, rlp);
+                    List<Online.AggHit> sorted;
+                    synchronized (hits) {
+                        sorted = new ArrayList<>(hits);
+                    }
+                    Online.sortAggHits(sorted);
+                    aggQueue = sorted;
+                    status.setText(d < all.size()
+                            ? "已搜 " + d + "/" + all.size() + " 个源 · "
+                                    + sorted.size() + " 个源有结果"
+                                    + (skippedDead > 0 ? " · 跳过失效 "
+                                            + skippedDead : "")
+                            : "搜完了：" + sorted.size() + "/" + all.size()
+                                    + " 个源有结果"
+                                    + (sorted.isEmpty()
+                                        ? "，换个片名试" : ""));
+                    if (cb != null) cb.progress(d, all.size());
+                    renderAggHits(results, sorted);
+                    if (cb != null && !sorted.isEmpty()) {
+                        Online.AggHit top = sorted.get(0);
+                        String k = top.site.key + "|" + top.vod.id;
+                        if (!k.equals(bestKey[0])) {
+                            bestKey[0] = k;
+                            cb.first(top.site, top.vod);
+                        }
                     }
                 });
-            }
-            final int totF2 = total;
+            });
+            try { latch.await(180, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (Exception ignored) {}
+            ex.shutdownNow();
             if (cb != null) ui.post(() -> {
-                if (gen == onlineGen) cb.done(totF2);
+                if (gen == onlineGen) cb.done(hits.size());
+            });
+        });
+    }
+    /** Compact aggregate rows: poster + 片名 / 源名·年份·备注. */
+    void renderAggHits(LinearLayout results, List<Online.AggHit> sorted) {
+        results.removeAllViews();
+        for (Online.AggHit hit : sorted) {
+            Online.Site s = hit.site; Online.Vod vod = hit.vod;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(6), dp(6), dp(6), dp(6));
+            row.setBackground(strokeBg(CARD, CARD_LINE, 16));
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Core.Item pit = new Core.Item();
+            pit.title = vod.name; pit.posterUrl = vod.pic;
+            pit.srcId = "online"; pit.srcName = s.name;
+            pit.posterReferer = Online.origin(s.api);
+            row.addView(iv, new LinearLayout.LayoutParams(dp(44), dp(62)));
+            loadPoster(pit, iv);
+            LinearLayout tx = new LinearLayout(this);
+            tx.setOrientation(LinearLayout.VERTICAL);
+            tx.setPadding(dp(12), 0, 0, 0);
+            TextView nm = tv(vod.name, T_BODY, TXT);
+            nm.setSingleLine(true);
+            nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tx.addView(nm);
+            StringBuilder sub = new StringBuilder(s.name);
+            if (!vod.year.isEmpty()) sub.append(" · ").append(vod.year);
+            if (!vod.remarks.isEmpty())
+                sub.append(" · ").append(vod.remarks);
+            TextView subTv = tv(sub.toString(), T_SMALL, SUB);
+            subTv.setSingleLine(true);
+            subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tx.addView(subTv);
+            row.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
+            row.setFocusable(true);
+            row.setContentDescription(s.name + " " + vod.name);
+            row.setOnClickListener(v -> {
+                onlineGen++;
+                chartDetailOpen = false;
+                curTab = 2;
+                onlineSite = s;
+                fetchOnlineDetail(s, vod);
+            });
+            LinearLayout.LayoutParams rlp =
+                    new LinearLayout.LayoutParams(-1, -2);
+            rlp.setMargins(0, dp(4), 0, dp(4));
+            results.addView(row, rlp);
+        }
+    }
+    /**
+     * One-tap play from aggregate results: fetch the hit's detail and
+     * play its first (or same-named) episode directly. Candidates
+     * stay queued so a dead line auto-switches to the next source.
+     */
+    void playAggQueueFrom(int idx) {
+        if (idx < 0 || idx >= aggQueue.size()) return;
+        Online.AggHit hit = aggQueue.get(idx);
+        String key = "agg|" + hit.site.key + "|" + hit.vod.id;
+        if (autoTried.contains(key)) { playAggQueueFrom(idx + 1); return; }
+        autoTried.add(key);
+        chartDetailOpen = false;
+        curTab = 2;
+        onlineSite = hit.site;
+        toast("正在打开「" + hit.site.name + "」的播放地址…");
+        int gen = ++onlineGen;
+        pool.execute(() -> {
+            Online.Vod full = hit.vod;
+            try {
+                if (full.playUrl.isEmpty()) {
+                    String body;
+                    if (hit.site.isLocalSpider()) {
+                        body = spiderCall(hit.site, "detail",
+                                "{\"id\":" + org.json.JSONObject.quote(full.id)
+                                        + "}");
+                    } else {
+                        body = httpGetTextTimeout(
+                                Online.detailUrl(hit.site, full.id), 15000);
+                    }
+                    Online.Page pg = parseOnlineBody(hit.site, body);
+                    if (!pg.vods.isEmpty()) {
+                        String pic = full.pic;
+                        full = pg.vods.get(0);
+                        if (!pic.isEmpty() && full.pic.isEmpty())
+                            full.pic = pic;
+                    }
+                }
+            } catch (Exception ignored) {}
+            final Online.Vod fFull = full;
+            ui.post(() -> {
+                if (gen != onlineGen) return;
+                List<Online.Line> lines = Online.parsePlayLines(
+                        fFull.playFrom, fFull.playUrl);
+                Online.Line pickLine = null; Online.Episode pickEp = null;
+                for (Online.Line l : lines)
+                    for (Online.Episode e : l.episodes)
+                        if (curOnlineEp != null
+                                && e.name.equals(curOnlineEp)) {
+                            pickLine = l; pickEp = e; break;
+                        }
+                if (pickEp == null && !lines.isEmpty()
+                        && !lines.get(0).episodes.isEmpty()) {
+                    pickLine = lines.get(0);
+                    pickEp = pickLine.episodes.get(0);
+                }
+                if (pickEp == null) {
+                    toast("「" + hit.site.name
+                            + "」没给出播放地址，换下一个源…");
+                    if (idx + 1 < aggQueue.size()) playAggQueueFrom(idx + 1);
+                    else showOnlineDetail(hit.site, fFull, 0);
+                    return;
+                }
+                autoChainActive = true;
+                onlineAutoPending = true; // keep tried-set across play
+                playOnline(hit.site, fFull, pickLine, pickEp);
+            });
+        });
+    }
+    /**
+     * 测源 (v0.7.32): probe every source of the current config,
+     * 4-way concurrent, 8s per source. Verdict: request succeeds and
+     * parses to categories/vods (or a recognisable list body) = 通;
+     * timeout / HTTP error / unreachable / web page = 失效 with a
+     * human reason. Results persist per config+source key; a later
+     * pass revives a dead source. Nothing is deleted.
+     */
+    void testAllSources(TextView statusTv) {
+        if (healthTesting) return;
+        List<Online.Site> sites = new ArrayList<>();
+        for (Online.Site s : onlineSites) if (s.supported()) sites.add(s);
+        if (sites.isEmpty()) { toast("当前配置没有可测的源"); return; }
+        healthTesting = true;
+        healthSummaryText = "正在测 " + sites.size() + " 个源…";
+        if (statusTv != null) statusTv.setText(healthSummaryText);
+        pool.execute(() -> {
+            java.util.concurrent.ExecutorService ex =
+                    java.util.concurrent.Executors.newFixedThreadPool(4);
+            java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(sites.size());
+            java.util.concurrent.atomic.AtomicInteger done =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            for (Online.Site s : sites) ex.execute(() -> {
+                long t0 = System.currentTimeMillis();
+                String err = null;
+                try {
+                    String body;
+                    if (s.isLocalSpider()) {
+                        java.util.concurrent.ExecutorService one =
+                                java.util.concurrent.Executors
+                                        .newSingleThreadExecutor();
+                        java.util.concurrent.Future<String> f =
+                                one.submit(() -> spiderCall(s, "home", "{}"));
+                        one.shutdown();
+                        try {
+                            body = f.get(8,
+                                    java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (java.util.concurrent.TimeoutException te) {
+                            throw new Exception("timeout");
+                        }
+                    } else {
+                        body = httpGetTextTimeout(
+                                Online.searchUrl(s, "电影", 1), 8000);
+                    }
+                    Online.Page pg = parseOnlineBody(s, body);
+                    if (pg.cats.isEmpty() && pg.vods.isEmpty()
+                            && Online.configBodyKind(body).equals("html"))
+                        err = "返回的是网页，不是源数据";
+                } catch (Exception e) {
+                    err = String.valueOf(e.getMessage());
+                    if (e.getCause() != null
+                            && (err == null || err.equals("null")))
+                        err = String.valueOf(e.getCause().getMessage());
+                }
+                long ms = System.currentTimeMillis() - t0;
+                recordHealth(s, err == null, ms, err, true);
+                int d = done.incrementAndGet();
+                latch.countDown();
+                ui.post(() -> {
+                    healthSummaryText = "测源中… 已测 " + d + "/"
+                            + sites.size();
+                    if (statusTv != null && statusTv.isAttachedToWindow())
+                        statusTv.setText(healthSummaryText);
+                });
+            });
+            try { latch.await(300, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (Exception ignored) {}
+            ex.shutdownNow();
+            ui.post(() -> {
+                healthTesting = false;
+                int[] hc = Online.healthCounts(onlineSites, healthMap(),
+                        this::healthKey);
+                healthSummaryText = Online.healthSummary(
+                        onlineSites.size(), hc[0], hc[1])
+                        + (hc[2] > 0 ? "，未测 " + hc[2] : "")
+                        + "。聚合搜会自动跳过失效源。";
+                toast(healthSummaryText);
+                if (curTab == 2 && onlineState == 0) showOnline();
             });
         });
     }
@@ -11230,11 +11559,64 @@ public class MainActivity extends Activity {
 
         if (!onlineSites.isEmpty()) {
             secSources.addView(sectionTitle("源列表（" + onlineSites.size() + "）"));
+            // v0.7.32 source health: 测源 + filter + summary.
+            Map<String, Online.Health> health = healthMap();
+            int[] hc = Online.healthCounts(onlineSites, health,
+                    this::healthKey);
+            TextView healthTv = tv(healthSummaryText.isEmpty()
+                    ? Online.healthSummary(onlineSites.size(), hc[0], hc[1])
+                            + (hc[2] > 0 ? "，未测 " + hc[2] : "")
+                    : healthSummaryText, T_SMALL, SUB);
+            healthTv.setPadding(dp(2), dp(2), dp(2), dp(6));
+            LinearLayout healthRow = new LinearLayout(this);
+            healthRow.setOrientation(LinearLayout.HORIZONTAL);
+            Button testBtn = btnPrimary(healthTesting
+                    ? "测源中…" : "测源（全部 " + onlineSites.size() + " 个）");
+            testBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, dp(BTN_H_PRIMARY), 1));
+            testBtn.setEnabled(!healthTesting);
+            testBtn.setOnClickListener(v -> testAllSources(healthTv));
+            healthRow.addView(testBtn);
+            String[] filters = {"全部", "只看通的", "只看失效"};
+            for (int i = 0; i < filters.length; i++) {
+                Button fb = btn(filters[i]);
+                fb.setLayoutParams(new LinearLayout.LayoutParams(
+                        -2, dp(BTN_H_PRIMARY)));
+                if (healthFilter == i) {
+                    fb.setBackground(strokeBg(NAV_SEL, CARD_LINE, R_PILL));
+                    fb.setTextColor(ACC);
+                }
+                final int fi = i;
+                fb.setOnClickListener(v -> {
+                    healthFilter = fi; showOnline();
+                });
+                healthRow.addView(fb);
+            }
+            secSources.addView(healthRow);
+            secSources.addView(healthTv);
             for (Online.Site s : onlineSites) {
-                Button b = btn((s.supported() ? "" : "🔒 ") + s.name + " · " + s.kindLabel());
+                Online.Health h = health.get(healthKey(s));
+                int state = h == null ? Online.HEALTH_UNTESTED : h.state;
+                if (healthFilter == 1 && state != Online.HEALTH_OK)
+                    continue;
+                if (healthFilter == 2 && state != Online.HEALTH_DEAD)
+                    continue;
+                String mark = state == Online.HEALTH_OK
+                        ? "● 通 " + h.ms + "ms · "
+                        : state == Online.HEALTH_DEAD
+                        ? "● 失效" + (h.reason.isEmpty() ? ""
+                                : "（" + h.reason + "）") + " · "
+                        : "○ 未测 · ";
+                Button b = btn((s.supported() ? "" : "🔒 ") + mark
+                        + s.name + " · " + s.kindLabel());
                 b.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H)));
                 b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
                 b.setPadding(dp(14), dp(4), dp(14), dp(4));
+                if (state == Online.HEALTH_OK) b.setTextColor(0xFF7AE2A0);
+                else if (state == Online.HEALTH_DEAD) {
+                    b.setTextColor(0xFFFF7A7A);
+                    b.setAlpha(0.55f);
+                }
                 if (s.supported()) {
                     b.setOnClickListener(v -> {
                         onlineSite = s; onlineCatId = "";
@@ -11491,9 +11873,11 @@ public class MainActivity extends Activity {
      *  .py -> Python, .js -> QuickJS, csp_ -> jar. (v0.7.23:
      *  type==3 must not swallow py/js into the jar loader.) */
     String spiderCall(Online.Site s, String action, String args) throws Exception {
+        synchronized (spiderLock) {
         if (s.isPy()) return PySpider.call(this, s, action, args);
         if (s.isJs()) return JsSpider.call(this, s, action, args);
         if (s.isJar()) return JarSpider.call(this, s, action, args);
+        }
         throw new Exception("这个源的类型认不出来（api=" + s.api
                 + "），.py 走 Python、.js 走 JS、csp_ 走 jar，"
                 + "其他 type3 源暂时跑不了");
@@ -11859,24 +12243,34 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(BG);
         page.addView(detailHero(it, vod.name, meta.toString(),
-                () -> showOnlineSite(null)));
+                () -> { onlineGen++; showOnlineSite(null); }));
         LinearLayout root = col();
         page.addView(root);
         Online.Episode first = cur == null || cur.episodes.isEmpty()
                 ? null : cur.episodes.get(0);
+        // No lines: aggregate search auto-runs below, so the pill
+        // starts as 正在查找 and flips to 立即播放 / 聚合搜全部源.
         String playLabel = Core.playButtonLabel(continuing,
-                !lines.isEmpty());
+                !lines.isEmpty(), true);
         int fillPct = continuing ? (pct >= 0 ? pct : 8) : -1;
         final Online.Line fLastLine = lastLine;
         final Online.Episode fLastEp = lastEp;
         final long fLastPos = lastPos;
+        final Online.Site[] aggFirstSite = new Online.Site[1];
+        final Online.Vod[] aggFirstVod = new Online.Vod[1];
+        final boolean[] aggSearching = {!lines.isEmpty() ? false : true};
         View actions = detailActions(playLabel, fillPct, () -> {
             if (continuing) {
                 onlineResumePos = fLastPos;
                 onlineResumeEp = fLastEp.name;
                 playOnline(s, vod, fLastLine, fLastEp);
             } else if (first != null) playOnline(s, vod, cur, first);
-            else toast("这个源没给出播放地址");
+            else if (aggFirstVod[0] != null) {
+                autoTried.clear();
+                playAggQueueFrom(0);
+            } else if (aggSearching[0])
+                toast("正在全部源里找「" + vod.name + "」，结果在下面");
+            else showOnlineDetail(s, vod, sel); // retry aggregate
         }, it, md5(it.videoUrl), () -> {
             List<String> labels = new ArrayList<>();
             List<Runnable> acts = new ArrayList<>();
@@ -11929,20 +12323,39 @@ public class MainActivity extends Activity {
             d.setPadding(dp(4), dp(4), dp(4), 0);
             root.addView(d);
         }
-        root.addView(resourceHeader(s.name));
+        root.addView(resourceHeader(lines.isEmpty()
+                ? "全部源聚合搜" : s.name));
         if (lines.isEmpty()) {
-            TextView none = tv("这个源没给出能用的播放地址", T_BODY, SUB);
+            // v0.7.32: this single source gave no playable line
+            // (Niu: 欢迎来龙餐馆). Don't dead-end on a manual button —
+            // aggregate-search every other source right here.
+            TextView none = tv("「" + s.name
+                    + "」没给出能用的播放地址，正在全部源里找…",
+                    T_BODY, SUB);
             none.setGravity(Gravity.CENTER);
-            none.setPadding(0, dp(24), 0, dp(12));
+            none.setPadding(0, dp(16), 0, dp(8));
             root.addView(none);
-            Button agg = btnPrimary("去全部源聚合搜「"
-                    + Douban.searchKeyword(vod.name) + "」");
-            agg.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(BTN_H_PRIMARY)));
-            agg.setOnClickListener(v -> showAggregateSearch(
-                    Douban.searchKeyword(vod.name),
-                    Online.parseSinglePy(prefs.getString(
-                            "online_single_py", "[]"))));
-            root.addView(agg);
+            TextView aggStatus = tv("正在准备…", T_SMALL, SUB);
+            aggStatus.setPadding(dp(4), dp(2), dp(4), dp(6));
+            root.addView(aggStatus);
+            LinearLayout aggResults = new LinearLayout(this);
+            aggResults.setOrientation(LinearLayout.VERTICAL);
+            root.addView(aggResults);
+            LinearLayout aggEmpty = new LinearLayout(this);
+            aggEmpty.setOrientation(LinearLayout.VERTICAL);
+            root.addView(aggEmpty);
+            final TextView[] playText = new TextView[1];
+            try {
+                playText[0] = (TextView) ((ViewGroup)
+                        ((ViewGroup) actions).getChildAt(0)).getChildAt(1);
+            } catch (Exception ignored) {}
+            // Deferred until after setContentView below.
+            page.post(() -> {
+                if (page.isAttachedToWindow())
+                    startDetailAgg(s, vod, aggStatus, aggResults,
+                            aggEmpty, aggFirstSite, aggFirstVod, playText,
+                            aggSearching, false);
+            });
         } else {
             List<Button> caps = new ArrayList<>();
             for (int i = 0; i < lines.size(); i++) {
@@ -11994,6 +12407,56 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** In-place aggregate search for a detail with no playable lines. */
+    void startDetailAgg(Online.Site s, Online.Vod vod, TextView status,
+                        LinearLayout results, LinearLayout emptyBox,
+                        Online.Site[] firstSite, Online.Vod[] firstVod,
+                        TextView[] playText, boolean[] aggSearching,
+                        boolean fallbackTried) {
+        String keyword = fallbackTried ? vod.name
+                : Douban.searchKeyword(vod.name);
+        List<Online.Site> singles = Online.parseSinglePy(
+                prefs.getString("online_single_py", "[]"));
+        runAggregateSearch(keyword, vod.year, singles, status, results,
+                new AggCb() {
+            public void first(Online.Site fs, Online.Vod fv) {
+                ui.post(() -> {
+                    firstSite[0] = fs; firstVod[0] = fv;
+                    if (playText[0] != null)
+                        playText[0].setText(
+                                Core.playButtonLabel(false, true));
+                });
+            }
+            public void progress(int doneN, int totalN) {
+                if (firstVod[0] == null && playText[0] != null)
+                    playText[0].setText(
+                            Core.aggSearchLabel(doneN, totalN));
+            }
+            public void done(int total) {
+                if (total == 0 && !fallbackTried
+                        && !keyword.equals(vod.name)) {
+                    status.setText("「" + keyword + "」没搜到，"
+                            + "换原名「" + vod.name + "」再搜一遍…");
+                    startDetailAgg(s, vod, status, results, emptyBox,
+                            firstSite, firstVod, playText, aggSearching,
+                            true);
+                } else if (total == 0) {
+                    aggSearching[0] = false;
+                    if (playText[0] != null) playText[0].setText(
+                            Core.playButtonLabel(false, false, false));
+                    status.setText("全部源都没搜到能用的「" + vod.name + "」");
+                    emptyBox.removeAllViews();
+                    Button retry = btnPrimary("聚合搜全部源「"
+                            + Douban.searchKeyword(vod.name) + "」");
+                    retry.setLayoutParams(new LinearLayout.LayoutParams(
+                            -1, dp(BTN_H_PRIMARY)));
+                    retry.setOnClickListener(
+                            v -> showOnlineDetail(s, vod, 0));
+                    emptyBox.addView(retry);
+                }
+            }
+        }, s.key);
+    }
     void playOnline(Online.Site s, Online.Vod vod, Online.Line line, Online.Episode ep) {
         if (s == null || vod == null || line == null || ep == null
                 || ep.url == null || ep.url.isEmpty()) {

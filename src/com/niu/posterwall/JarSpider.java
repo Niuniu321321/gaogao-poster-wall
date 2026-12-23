@@ -74,28 +74,42 @@ public class JarSpider {
                     ? System.currentTimeMillis() - f.lastModified() < 24L * 3600 * 1000
                     : wantMd5.equalsIgnoreCase(md5File(f)));
         if (fresh) return f;
-        HttpURLConnection c = (HttpURLConnection) new URL(jarUrl).openConnection();
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(30000);
-        c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent",
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
-        int code = c.getResponseCode();
-        if (code < 200 || code >= 300) {
+        byte[] data;
+        try {
+            data = Online.fetchFollowing(u -> {
+                HttpURLConnection c = (HttpURLConnection)
+                        new URL(u).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                Online.Resp resp = new Online.Resp();
+                resp.code = c.getResponseCode();
+                String loc = c.getHeaderField("Location");
+                resp.location = loc == null ? "" : loc;
+                if (resp.code >= 200 && resp.code < 300) {
+                    java.io.ByteArrayOutputStream bos =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[65536]; int n;
+                    try (InputStream in = c.getInputStream()) {
+                        while ((n = in.read(buf)) > 0) {
+                            bos.write(buf, 0, n);
+                            if (bos.size() > 64_000_000L)
+                                throw new Exception("spider jar 过大");
+                        }
+                    }
+                    resp.bytes = bos.toByteArray();
+                }
+                return resp;
+            }, jarUrl, 5).bytes;
+        } catch (Exception e) {
             if (f.exists() && f.length() > 0) return f;
-            throw new Exception("下载 spider jar 失败 HTTP " + code);
+            throw new Exception("下载 spider jar 失败 " + e.getMessage());
         }
         File tmp = new File(dir, f.getName() + ".tmp");
-        try (InputStream in = c.getInputStream();
-             FileOutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[65536];
-            int n;
-            long total = 0;
-            while ((n = in.read(buf)) > 0) {
-                total += n;
-                if (total > 64_000_000L) throw new Exception("spider jar 过大");
-                out.write(buf, 0, n);
-            }
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(data);
         }
         // DexClassLoader on Android 14+ refuses writable dex files.
         tmp.setReadOnly();

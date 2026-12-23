@@ -1291,7 +1291,7 @@ public class TestCore {
                 "chart item predicate");
         check(Core.playButtonLabel(true, true).equals("▶ 继续播放")
                 && Core.playButtonLabel(false, true).equals("▶ 立即播放")
-                && Core.playButtonLabel(false, false).equals("正在查找资源…"),
+                && Core.playButtonLabel(false, false).equals("正在搜全部源…"),
                 "play button label no episode/pct appended");
         check(Douban.hiResPoster(
                 "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p1.jpg")
@@ -1351,6 +1351,140 @@ public class TestCore {
                 && Douban.chartTitle(1, 0).contains("TMDB热播")
                 && Douban.chartTitle(1, 3).contains("TMDB榜单"),
                 "home title follows source and chart");
+
+        // v0.7.32 detail no-lines: pill never stuck on 正在查找
+        check(Core.playButtonLabel(false, false, true)
+                .equals("正在搜全部源…")
+                && Core.playButtonLabel(false, false, false)
+                .equals("全部源都没搜到")
+                && Core.playButtonLabel(true, false, false)
+                .equals("全部源都没搜到")
+                && Core.aggSearchLabel(3, 101)
+                .equals("正在搜全部源… 已搜 3/101")
+                && Core.playButtonLabel(false, true, false)
+                .equals("▶ 立即播放")
+                && Core.playButtonLabel(true, true, true)
+                .equals("▶ 继续播放"),
+                "play pill searching vs done-empty retry");
+
+        // v0.7.32 aggregate ranking / dedupe
+        Online.Vod vExact = new Online.Vod();
+        vExact.name = "欢迎来龙餐馆"; vExact.year = "2026";
+        Online.Vod vExactOld = new Online.Vod();
+        vExactOld.name = "欢迎来龙餐馆！"; vExactOld.year = "2019";
+        Online.Vod vContains = new Online.Vod();
+        vContains.name = "欢迎来龙餐馆 第二季"; vContains.year = "2026";
+        Online.Vod vOther = new Online.Vod();
+        vOther.name = "龙餐馆"; vOther.year = "2026";
+        check(Online.matchRank("欢迎来龙餐馆", "2026", vExact) == 0
+                && Online.matchRank("欢迎来龙餐馆", "2026", vExactOld) == 1
+                && Online.matchRank("欢迎来龙餐馆", "2026", vContains) == 2
+                && Online.matchRank("欢迎来龙餐馆", "2026", vOther) == 2,
+                "agg rank exact+year, exact, contains");
+        check(Online.bestVod("欢迎来龙餐馆", "2026",
+                Arrays.asList(vContains, vExactOld, vExact)) == vExact,
+                "agg best per source only");
+        Online.Site sA = new Online.Site(); sA.key = "a"; sA.name = "A";
+        Online.Site sB = new Online.Site(); sB.key = "b"; sB.name = "B";
+        Online.Site sC = new Online.Site(); sC.key = "c"; sC.name = "C";
+        List<Online.AggHit> hits = new ArrayList<>(Arrays.asList(
+                new Online.AggHit(sB, vContains, 2, 100),
+                new Online.AggHit(sA, vExact, 0, 900),
+                new Online.AggHit(sC, vExactOld, 1, 50)));
+        Online.sortAggHits(hits);
+        check(hits.get(0).site == sA && hits.get(1).site == sC
+                && hits.get(2).site == sB, "agg hits sorted by rank");
+        // v0.7.32 source health store / skip / summary
+        Online.Health hh = new Online.Health();
+        hh.state = Online.HEALTH_DEAD; hh.ms = 8000; hh.fails = 2;
+        hh.at = 123L; hh.reason = "超时|x";
+        Map<String, Online.Health> hmap = new HashMap<>();
+        hmap.put("cfg|a", hh);
+        Online.Health hOk = new Online.Health();
+        hOk.state = Online.HEALTH_OK; hOk.ms = 300;
+        hmap.put("cfg|b", hOk);
+        Map<String, Online.Health> hback =
+                Online.healthMapDecode(Online.healthMapEncode(hmap));
+        check(hback.get("cfg|a").state == Online.HEALTH_DEAD
+                && hback.get("cfg|a").fails == 2
+                && hback.get("cfg|a").reason.equals("超时/x")
+                && hback.get("cfg|b").ms == 300,
+                "health map encode/decode roundtrip");
+        List<Online.Site> ordered = Online.aggOrder(
+                Arrays.asList(sA, sB, sC), hmap, st -> "cfg|" + st.key);
+        check(ordered.size() == 2 && ordered.get(0) == sB
+                && ordered.get(1) == sC,
+                "agg order skips dead, ok first, untested next");
+        int[] hcounts = Online.healthCounts(
+                Arrays.asList(sA, sB, sC), hmap, st -> "cfg|" + st.key);
+        check(hcounts[0] == 1 && hcounts[1] == 1 && hcounts[2] == 1
+                && Online.healthSummary(3, 1, 1)
+                .equals("共 3 个，通 1，失效 1"),
+                "health counts and summary");
+        check(Online.healthReason("Read timed out").equals("超时")
+                && Online.healthReason("HTTP 404").contains("404")
+                && Online.healthReason("Unable to resolve host")
+                .contains("域名"),
+                "health reason human text");
+
+        // v0.7.32 redirect following (嗷呜 /tv 302 -> PNG config)
+        check(Online.idnaUrl("http://www.嗷呜.cc/tv")
+                .equals("http://www.xn--nsr30b.cc/tv")
+                && Online.resolveRedirect("http://www.嗷呜.cc/tv",
+                        "/tv2").equals("http://www.xn--nsr30b.cc/tv2")
+                && Online.resolveRedirect("http://a.cc/tv",
+                        "//b.cc/x.json").equals("http://b.cc/x.json"),
+                "idna + relative redirect resolve");
+        String pngCfg2 = "\uFFFD\uFFFD\uFFFD\uFFFD \r\n\u001A\n"
+                + "IHDR....IEND...."
+                + "{\"sites\":[{\"key\":\"a\",\"name\":\"源A\",\"type\":3,"
+                + "\"api\":\"csp_X\"}],\"parses\":[]}";
+        Map<String, Online.Resp> fakeNet = new HashMap<>();
+        Online.Resp r302 = new Online.Resp();
+        r302.code = 302;
+        r302.location = "https://nos.example.com/x.png";
+        fakeNet.put("http://www.xn--nsr30b.cc/tv", r302);
+        Online.Resp rPng = new Online.Resp();
+        rPng.code = 200;
+        rPng.bytes = pngCfg2.getBytes(StandardCharsets.UTF_8);
+        fakeNet.put("https://nos.example.com/x.png", rPng);
+        Online.Resp r302b = new Online.Resp();
+        r302b.code = 302; r302b.location = "/real.json";
+        fakeNet.put("http://a.cc/tv", r302b);
+        Online.Resp rJson = new Online.Resp();
+        rJson.code = 200;
+        rJson.bytes = ("{\"sites\":[{\"key\":\"k\",\"name\":\"凯速\","
+                + "\"type\":1,\"api\":\"https://e.cc/api\"}]}")
+                .getBytes(StandardCharsets.UTF_8);
+        fakeNet.put("http://a.cc/real.json", rJson);
+        Online.Resp rLoop = new Online.Resp();
+        rLoop.code = 302; rLoop.location = "http://loop.cc/tv";
+        fakeNet.put("http://loop.cc/tv", rLoop);
+        Online.Fetcher fakeFetch = u -> {
+            Online.Resp r = fakeNet.get(u);
+            if (r == null) throw new Exception("no fake " + u);
+            return r;
+        };
+        try {
+            String body302 = Online.fetchFollowing(fakeFetch,
+                    "http://www.嗷呜.cc/tv", 5).body();
+            check(Online.parseTvBoxConfig(body302).size() == 1,
+                    "302 to png config dug out");
+            String bodyJson = Online.fetchFollowing(fakeFetch,
+                    "http://a.cc/tv", 5).body();
+            check(Online.parseTvBoxConfig(bodyJson).size() == 1
+                    && Online.parseTvBoxConfig(bodyJson).get(0).name
+                    .equals("凯速"), "302 relative to json config");
+        } catch (Exception e) {
+            check(false, "redirect fetch threw " + e.getMessage());
+        }
+        boolean loopThrew = false;
+        try {
+            Online.fetchFollowing(fakeFetch, "http://loop.cc/tv", 5);
+        } catch (Exception e) {
+            loopThrew = String.valueOf(e.getMessage()).contains("环");
+        }
+        check(loopThrew, "redirect loop detected");
 
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
