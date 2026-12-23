@@ -1328,6 +1328,30 @@ public class TestCore {
                 .contains("猫源接口"),
                 "config error human text");
 
+        // v0.7.32 home top rows removed: charts live in the picker,
+        // default 热播, title follows source + chart.
+        check(Douban.CHART_MODES.length == 3
+                && Douban.CHART_MODES[0] == 0 && Douban.CHART_MODES[1] == 2
+                && Douban.CHART_MODES[2] == 3,
+                "picker chart modes hot/top250/list");
+        check(Douban.normalizeChartMode(0) == 0
+                && Douban.normalizeChartMode(2) == 2
+                && Douban.normalizeChartMode(3) == 3
+                && Douban.normalizeChartMode(1) == 0
+                && Douban.normalizeChartMode(99) == 0
+                && Douban.normalizeChartMode(-1) == 0,
+                "chart mode default hot, invalid resets");
+        check(Douban.chartModeName(0).equals("热播")
+                && Douban.chartModeName(2).equals("Top250")
+                && Douban.chartModeName(3).equals("榜单"),
+                "chart mode names");
+        check(Douban.chartTitle(0, 0).contains("豆瓣热播")
+                && Douban.chartTitle(0, 2).contains("豆瓣Top250")
+                && Douban.chartTitle(0, 3).contains("豆瓣榜单")
+                && Douban.chartTitle(1, 0).contains("TMDB热播")
+                && Douban.chartTitle(1, 3).contains("TMDB榜单"),
+                "home title follows source and chart");
+
         System.out.println("ALL " + pass + " CHECKS PASSED");
     }
 }

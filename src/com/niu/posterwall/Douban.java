@@ -26,6 +26,27 @@ public class Douban {
         return homeMode == 0 || homeMode == 2 || homeMode == 3;
     }
 
+    // v0.7.32: the 热播/Top250/榜单 capsule row left the home top;
+    // the three charts now live in the 豆瓣 ▾ picker. Default 热播,
+    // last choice persisted by the caller.
+    public static final int[] CHART_MODES = {0, 2, 3};
+    public static int normalizeChartMode(int mode) {
+        return isChartMode(mode) ? mode : 0;
+    }
+    public static String chartModeName(int homeMode) {
+        switch (homeMode) {
+            case 2: return "Top250";
+            case 3: return "榜单";
+            default: return "热播";
+        }
+    }
+    /** Home title follows source + chart: 豆瓣热播 / TMDB榜单 … */
+    public static String chartTitle(int source, int homeMode) {
+        String icon = homeMode == 2 ? "🏆 " : homeMode == 3 ? "📊 " : "🔥 ";
+        return icon + (source == 1 ? "TMDB" : "豆瓣")
+                + chartModeName(homeMode);
+    }
+
     /** One /hot collection request that makes up a chart mode. */
     public static class Section {
         public final String collection, label;

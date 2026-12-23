@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
     static final int R_CARD = 16, R_BTN = 12, R_POSTER = 10, R_PILL = 999;
     // Spacing (dp): page margin / card padding / standard button height
     static final int PAGE_PAD = 16, CARD_PAD = 14, BTN_H = 44, BTN_H_PRIMARY = 48, FIELD_H = 46;
-    static final String APP_VERSION = "0.7.31";
+    static final String APP_VERSION = "0.7.32";
     // Poster decode widths (v0.7.12 海报清晰度): wall thumbs stay 360,
     // detail hero/card fetch the original art at up to 2048 wide with
     // its own cache key, never the 360/900 downscale (900 + JPEG85
@@ -540,6 +540,9 @@ public class MainActivity extends Activity {
         applySecureFlag(); // v0.7.15 before any content shows
         if (isTv()) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         sortMode = prefs.getInt("sortMode", 0);
+        // v0.7.32: home opens on the last chart picked (default 热播).
+        lastChartMode = Douban.normalizeChartMode(prefs.getInt("chartMode", 0));
+        homeMode = lastChartMode;
         newUrls = new java.util.HashSet<>(prefs.getStringSet("newUrls", new java.util.HashSet<>()));
         // Splash first (cold start only: onResume never replays it);
         // the privacy lock still gates everything after it.
@@ -2143,49 +2146,21 @@ public class MainActivity extends Activity {
         // v0.7.20 Koreplay-style home header (layout learned, self-written):
         // big capsule tabs + category bar + station title/tool row.
         if (tab == 0) {
-            // v0.7.27: 首页 = 豆瓣三胶囊; 本地 = 片库 (no capsule row)
-            String[] modes = homeMode == 1 ? new String[0]
-                    : new String[]{"热播", "Top250", "榜单"};
-            int[] modeIds = {0, 2, 3};
-            LinearLayout modeRow = new LinearLayout(this);
-            modeRow.setOrientation(LinearLayout.HORIZONTAL);
-            for (int i = 0; i < modes.length; i++) {
-                TextView m = tv(modes[i], isTv() ? 17 : 15, modeIds[i] == homeMode ? 0xFF0B1220 : SUB);
-                m.setGravity(Gravity.CENTER);
-                m.getPaint().setFakeBoldText(true);
-                m.setBackground(modeIds[i] == homeMode
-                        ? gradBg(0xFF2FD4F2, 0xFF8B7CF6, R_PILL)
-                        : strokeBg(CARD, CARD_LINE, R_PILL));
-                m.setSingleLine(true);
-                m.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                m.setPadding(dp(2), dp(13), dp(2), dp(13));
-                m.setFocusable(true);
-                final int mi = modeIds[i];
-                m.setOnClickListener(v -> { homeMode = mi; lastChartMode = mi; curCategory = "全部"; curQuery = ""; gridWindowStart = 0; showHome(0); });
-                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(50), 1);
-                mlp.setMargins(i == 0 ? 0 : dp(8), 0, 0, 0);
-                modeRow.addView(m, mlp);
-            }
-            if (modes.length > 0) page.addView(modeRow);
-            // Category bar (v0.7.22): horizontal-scroll chips, single
-            // line + ellipsis, fixed height; long category names used
-            // to wrap vertically and stretch the bar. \u2228 still
-            // expands the full chip row below.
+            // v0.7.32 (Niu circled both rows): no 热播/Top250/榜单
+            // capsule row and no 全部/热门电影/热门剧集 filter row on
+            // the home top. Charts moved into the 豆瓣 ▾ picker; the
+            // section filter is gone, so chart lists always show all.
+            // The category bar below is LOCAL library only.
+            if (Douban.isChartMode(homeMode)) curCategory = "\u5168\u90e8";
+            java.util.Map<String, Integer> cc0 = categoryCounts();
+            if (homeMode == 1) {
             LinearLayout catBar = new LinearLayout(this);
             catBar.setOrientation(LinearLayout.HORIZONTAL);
             catBar.setGravity(Gravity.CENTER_VERTICAL);
             catBar.setBackground(strokeBg(CARD, CARD_LINE, 22));
             catBar.setPadding(dp(8), dp(6), dp(8), dp(6));
-            java.util.Map<String, Integer> cc0 = categoryCounts();
             List<String> quickCats = new ArrayList<>();
             quickCats.add("\u5168\u90e8");
-            if (Douban.isChartMode(homeMode) && chartSource() == 1) {
-                for (Tmdb.Section sec : Tmdb.sectionsFor(homeMode))
-                    if (!quickCats.contains(sec.label)) quickCats.add(sec.label);
-            } else if (Douban.isChartMode(homeMode)) {
-                for (Douban.Section sec : Douban.sectionsFor(homeMode))
-                    if (!quickCats.contains(sec.label)) quickCats.add(sec.label);
-            } else {
             for (String c : categories())
                 if (!c.equals("\u5168\u90e8") && !c.equals("\u6536\u85cf") && !c.startsWith("\u7247\u6e90\uff1a")
                         && quickCats.size() < 10) quickCats.add(c);
@@ -2193,7 +2168,6 @@ public class MainActivity extends Activity {
                     && !curCategory.equals("\u6536\u85cf")
                     && !curCategory.startsWith("\u7247\u6e90\uff1a"))
                 quickCats.add(1, curCategory);
-            }
             HorizontalScrollView catScroll = new HorizontalScrollView(this);
             catScroll.setHorizontalScrollBarEnabled(false);
             LinearLayout catRow = new LinearLayout(this);
@@ -2224,8 +2198,9 @@ public class MainActivity extends Activity {
             expLp.setMargins(dp(6), 0, 0, 0);
             catBar.addView(expand, expLp);
             LinearLayout.LayoutParams catLp = new LinearLayout.LayoutParams(-1, dp(64));
-            catLp.setMargins(0, dp(12), 0, dp(4));
+            catLp.setMargins(0, dp(6), 0, dp(4));
             page.addView(catBar, catLp);
+            }
             // Station title + icon tools row.
             LinearLayout stRow = new LinearLayout(this);
             stRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2235,7 +2210,9 @@ public class MainActivity extends Activity {
             String[] modeSub = chartSource() == 1
                     ? new String[]{Tmdb.modeSub(0), Tmdb.modeSub(1), Tmdb.modeSub(2), Tmdb.modeSub(3)}
                     : new String[]{Douban.modeSub(0), Douban.modeSub(1), Douban.modeSub(2), Douban.modeSub(3)};
-            TextView stName = tv(homeMode == 1 ? "本地片库" : (chartSource() == 1 ? "TMDB ▾" : "豆瓣 ▾"), 20, TXT);
+            TextView stName = tv(homeMode == 1 ? "本地片库"
+                    : (chartSource() == 1 ? "TMDB" : "豆瓣")
+                        + Douban.chartModeName(homeMode) + " ▾", 20, TXT);
             stName.getPaint().setFakeBoldText(true);
             stName.setSingleLine(true);
             stName.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -2282,7 +2259,7 @@ public class MainActivity extends Activity {
                 stRow.addView(ic);
             }
             LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
-            stLp.setMargins(0, dp(12), 0, dp(2));
+            stLp.setMargins(0, dp(6), 0, dp(2));
             page.addView(stRow, stLp);
         }
         // Header banner
@@ -2435,7 +2412,7 @@ public class MainActivity extends Activity {
             chipRow.addView(c);
         }
         chipScroll.addView(chipRow);
-        if (tab != 0 || catExpanded) page.addView(chipScroll);
+        if (tab != 0 || (homeMode == 1 && catExpanded)) page.addView(chipScroll);
         View sp2 = new View(this); page.addView(sp2, new LinearLayout.LayoutParams(-1, 0));
         // Active genre/actor filter (from detail chips)
         if (!filterGenre.isEmpty() || !filterActor.isEmpty()) {
@@ -2486,9 +2463,8 @@ public class MainActivity extends Activity {
         } else if (tab == 1) {
             page.addView(sectionHeader("★ 我的收藏", catCounts.getOrDefault("收藏", 0)));
         } else if (tab == 0 && curQuery.isEmpty()) {
-            String[] mh = {Douban.modeTitle(0), Douban.modeTitle(1),
-                    Douban.modeTitle(2), Douban.modeTitle(3)};
-            homeAllHeader = sectionHeader(mh[homeMode], 0);
+            homeAllHeader = sectionHeader(
+                    Douban.chartTitle(chartSource(), homeMode), 0);
             page.addView(homeAllHeader);
         }
         homeBuilding = false;
@@ -4034,6 +4010,26 @@ public class MainActivity extends Activity {
             }));
         }
         root.addView(lib);
+        // v0.7.32: 热播/Top250/榜单 live here now (home top rows gone).
+        root.addView(tv("榜单", T_SMALL, SUB));
+        LinearLayout charts = cardBox();
+        String[][] chartRows = {{"🔥", "热播", "0"},
+                {"🏆", "Top250", "2"}, {"📊", "榜单", "3"}};
+        for (String[] it : chartRows) {
+            if (!f.isEmpty() && !it[1].toLowerCase(Locale.ROOT).contains(f)) continue;
+            final int mode = Integer.parseInt(it[2]);
+            boolean cur = homeMode == mode && chartSource() != 2;
+            charts.addView(pickerRow(it[0], it[1], cur, v -> {
+                if (chartSource() == 2)
+                    prefs.edit().putInt("chartSource", 0).apply();
+                homeMode = mode; lastChartMode = mode;
+                prefs.edit().putInt("chartMode", mode).apply();
+                curCategory = "全部"; curQuery = ""; gridWindowStart = 0;
+                showHome(0);
+                ensureChart(mode, false);
+            }));
+        }
+        root.addView(charts);
         root.addView(tv("在线源", T_SMALL, SUB));
         LinearLayout js = cardBox();
         int shownSites = 0;
@@ -4626,8 +4622,6 @@ public class MainActivity extends Activity {
         chartByUrl.clear();
         if (entries != null) {
             for (Douban.Entry e : entries) {
-                if (!curCategory.equals("全部")
-                        && !e.section.equals(curCategory)) continue;
                 if (!curQuery.isEmpty() && !e.title.toLowerCase()
                         .contains(curQuery.toLowerCase())) continue;
                 Core.Item it = chartSource() == 1 ? Tmdb.toItem(e) : Douban.toItem(e);
